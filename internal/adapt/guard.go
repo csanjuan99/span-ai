@@ -94,11 +94,11 @@ func byContent(diff string, allow []string, skip map[string]bool) []finding {
 // guardStaged runs after everything is staged. Junk is unstaged and left on disk. A file that
 // looks like a secret stops the commit: the index is cleared and the error names the file and
 // the way out, so a person decides instead of the agent's leftovers reaching history.
-// It reports whether anything is left to commit.
-func (g Git) guardStaged(ctx context.Context) (bool, error) {
+// It returns the files left to commit.
+func (g Git) guardStaged(ctx context.Context) ([]string, error) {
 	raw, err := g.output(ctx, "diff", "--cached", "--name-only", "-z")
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	var kept []string
 	for _, path := range strings.Split(raw, "\x00") {
@@ -108,7 +108,7 @@ func (g Git) guardStaged(ctx context.Context) (bool, error) {
 		}
 		if junkPath.MatchString(path) && !allowed(path, g.Allow) {
 			if _, err := g.output(ctx, "reset", "-q", "--", path); err != nil {
-				return false, err
+				return nil, err
 			}
 			continue
 		}
@@ -121,16 +121,16 @@ func (g Git) guardStaged(ctx context.Context) (bool, error) {
 	}
 	diff, _, err := g.bounded(ctx, scanLimit, "diff", "--cached", "-U0", "--no-color", "--no-ext-diff")
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	found = append(found, byContent(diff, g.Allow, named)...)
 	if len(found) > 0 {
 		if _, err := g.output(ctx, "reset", "-q"); err != nil {
-			return false, err
+			return nil, err
 		}
-		return false, blocked(found)
+		return nil, blocked(found)
 	}
-	return len(kept) > 0, nil
+	return kept, nil
 }
 
 func blocked(found []finding) error {

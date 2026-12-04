@@ -484,7 +484,7 @@ The agent is a CLI already on `PATH` with Gentle AI detectable:
 
 With `agent: any`, the order is cursor, claude, codex, pi. The first enabled CLI writes. If a second one is enabled, inspect runs on that other CLI. If none qualify, frame holds and no product code is written. The CLI is headless: `cursor-agent` gets `--trust --force`, `claude` gets `--dangerously-skip-permissions`, and `codex exec` gets `--approve-for-me`, which already uses the workspace-write sandbox and cannot be combined with `--sandbox`. A prompt for permission would have no one to answer it.
 
-Build requires Organic Driven Development. `odd/tasks/<feature>.md` (the run's feature, from its branch; see [What span.yaml is for](#what-spanyaml-is-for)) must contain a title (`# ...`), `## Specs`, `## Tasks`, and `## Log`. If that document is missing, the span stops and does not open a change.
+Build requires Organic Driven Development. `odd/tasks/<feature>.md` (the run's feature, from its branch; see [What span.yaml is for](#what-spanyaml-is-for)) must contain a title (`# ...`), `## Specs`, `## Tasks`, and `## Log`. If that document is missing, the span stops and does not open a change. The document is never committed (see [What a commit takes](#what-a-commit-takes)).
 
 ## Basic use
 
@@ -1641,7 +1641,9 @@ Sources for the shape: Architecture Decision Records (Nygard) and MADR for decis
 
 ## What a commit takes
 
-After a stage that edits files, Span stages everything the agent left (except `.span` and `span.yaml`) and then checks it before committing:
+After a stage that edits files, Span stages everything the agent left (except `.span`, `span.yaml` and the agent's work log under `odd/`) and then checks it before committing:
+
+- The work log stays on disk and out of every commit. It records how the change was made, not the product, and its file name carries the feature, which often holds a story id a repository may forbid. A repository that versions its `odd/` folder on purpose lists `odd/` under `commit.allow`.
 
 - Build output and caches are left in the working tree and not committed, without stopping the run: `__pycache__/`, `*.pyc`, `*.pyo`, `node_modules/`, `.DS_Store` and `.atl/` (the agent tooling's skill registry, which is not part of any story). To version one of them on purpose, list it under `commit.allow`.
 - A file that looks like a secret stops the commit. Nothing is committed, the index is cleared, and the run holds with the file and the reason. The match is never printed. The checks are the name (`.env` and `.env.*`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `id_rsa`, `id_ed25519` and the like; `.env.example`, `.sample`, `.template` and `.dist` are allowed) and the added lines (an AWS access key id, a private key block, a GitHub token, or a quoted credential of 20 or more characters).

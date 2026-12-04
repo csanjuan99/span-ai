@@ -1,0 +1,37 @@
+# Acceptance without story ids in the code
+
+Objective: verify acceptance criteria through a criterion → test map kept in the run record, let the target repository's rules win, keep Span's work logs out of commits, and give every hook-rejection hold a decision.
+Branch: `fix/acceptance-without-ids`. Delivery: ask-on-risk. Test runner: `go test ./...`.
+
+## Specs
+
+S1. Traceability lives in Span, not in the repository. "The build agent reports a map from each acceptance criterion to the tests that cover it (test file and test name, named by behavior). Span keeps that map in the run record (`.span/runs/<run>/`). The gate checks that each mapped test exists and passed in the run's test output. It never requires an id in the repository's code, test names, comments or file names. Remove the instruction that tells the agent to put ids in test declarations."
+- Acceptance: "A run whose test names have no ids passes the gate when the mapped tests pass, and fails it when a mapped test fails or does not exist."
+- Acceptance: "A criterion with no mapped test is reported as unverified, naming that criterion."
+- Acceptance: "one test proving that a repository that does accept ids in test names still passes the gate."
+
+S2. The repository's rules win. "The build instructions tell the agent to follow the target repository's `AGENTS.md`. When an instruction from Span conflicts with it, the repository's rule wins. Span never asks the agent to edit `AGENTS.md` to fit Span."
+
+S3. Span commits only the agent's work on the product. "Span's own artifacts and the agent's work logs (for example `odd/`) are never staged in the target repository. Keep them in the run directory, or exclude them before staging."
+- Acceptance: "Run a build on a repository whose `AGENTS.md` forbids ids in file names. No file containing a story id (for example an `odd/tasks/` log) appears in any commit."
+
+S4. Every hold has a way out. "When a run goes to `hold` because of a hook rejection, Span opens a decision the person can see and answer with `./span decision show` and `choose`. That decision includes the hook's evidence and the files it rejected. A decision file the agent writes is registered as an open decision, never ignored."
+- Acceptance: "A hook rejection leaves the run in `hold` with an open decision in `./span decision show <run>`. After `choose`, the run continues."
+
+S5. "Add one test per behavior above, plus one test proving that a repository that does accept ids in test names still passes the gate."
+
+## Tasks
+
+- [x] T1 (S3, S5) inline: `git add` excludes `odd/` (unless `commit.allow` lists it) and `Dirty` ignores it. RED: hook rejected `odd/tasks/sal-14-…`; GREEN: `go test ./internal/adapt` ok.
+- [ ] T2 (S2, S4, S5) inline: first hook rejection opens a decision with the staged files; Retry on it is commit-only; the build agent's request files are read from its own workspace `.span/runs/<id>/`, and an agent call that errors still registers its decision; build prompt says AGENTS.md wins.
+- [ ] T3 (S1, S5) inline: build agent writes `coverage.json`; Span keeps it in the run dir; the gate judges mapped tests by name in the report or the go test output, falls back to ids on declarations; prompt drops the id instruction.
+
+Route evidence: one parent, units share `engine.go` and `prompt.go`, so no parallel writers.
+
+## Log
+
+L1 (2026-12-04, user request verbatim, abridged headings kept): "# Span: verify acceptance criteria without story ids in the code ... Span's build and acceptance flow forces story ids into the target repository. Many repositories forbid that. Salute's repositories have a rule in their `AGENTS.md`: "Never reference a story, ticket, task or rule ID in code, tests, comments or file names." Their commit hook (Gentleman Guardian Angel) enforces it. ... 1. The acceptance gate requires ids in test names. ... 2. Span commits files the repository rejects. The build agent wrote its work log at `odd/tasks/sal-14-<slug>.md`. Span staged it with the rest of the change, and the hook rejected the commit (`commit-rejected`). 3. A hold that has no way out. ... `./span decision show <run>` answers "this run has no open decision". The agent wrote a `decision.json` with options, and Span never registered it. Every `resume` and `relaunch` fails the same way about 45 seconds later." Required behavior and Acceptance are quoted in S1-S5.
+
+L2 Evidence (run `2026-12-04-2300-2669` in the Salute folder): the run is in worktree mode; its run dir is `<folder>/.span/runs/<id>` but the agent, confined to its worktree, wrote `<worktree>/.span/runs/<id>/decision.json`. Span only read the run dir, so the request was never registered. The first rejection opens no decision by design today (`commitBlocked` opens one only when `!Retryable()`).
+
+L3 Decision: the request and coverage files are read from the agent's workspace `.span/runs/<id>/` (git-excluded) as well as the run dir, and the prompt names the workspace path, because an agent may not write outside its workspace.
