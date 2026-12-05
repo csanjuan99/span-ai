@@ -169,3 +169,31 @@ func TestAnInPlaceRunWithARelativeStateRootKeepsTheTestMap(t *testing.T) {
 		t.Fatalf("the test map was lost: %+v", gate)
 	}
 }
+
+func TestAMappedCriterionNeedsPerTestOutput(t *testing.T) {
+	opt, _, _ := mappedRun(t, "Charges the card.\n", chargesMapped, "ok  \tpay\t0.1s\n", false)
+	got, err := Start(context.Background(), opt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gate := readGate(t, opt, got.ID)
+	if gate.Verdict != qa.Unverified || !strings.Contains(gate.Reason, "AC-1") {
+		t.Fatalf("an exit code alone passed a mapped criterion: %+v", gate)
+	}
+}
+
+func TestAMappedCriterionIsNotPassedByReusingProve(t *testing.T) {
+	opt, _, _ := mappedRun(t, "Charges the card.\n", chargesMapped,
+		"=== RUN   TestChargesTheCard\n--- PASS: TestChargesTheCard (0.00s)\nPASS\nok  \tpay\t0.1s\n", false)
+	opt.Policy.QA = policy.QA{Command: "go test ./..."}
+	src := opt.Source.(*fakeSource)
+	src.stayDirty = false
+	got, err := Start(context.Background(), opt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gate := readGate(t, opt, got.ID)
+	if gate.Evidence == "prove" || gate.Verdict != qa.Pass {
+		t.Fatalf("the gate passed a mapped criterion without its output: %+v", gate)
+	}
+}

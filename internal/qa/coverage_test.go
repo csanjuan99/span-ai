@@ -66,3 +66,11 @@ func TestAMappedGoSubtestThatWasNeverWrittenFails(t *testing.T) {
 		}
 	}
 }
+
+func TestAMappedTestIsNotPassedOnAnExitCodeAlone(t *testing.T) {
+	cov := Coverage{"AC-1": {{File: "pay_test.go", Test: "TestCharges"}}}
+	gate := JudgeTrace([]Line{{ID: "AC-1"}}, 0, Trace{Mapped: cov, Absent: map[TestRef]bool{}}, Outcomes{})
+	if gate.Verdict != Unverified || gate.Checks[0].Result != Unverified || gate.Checks[0].Detail == "" {
+		t.Fatalf("%+v", gate)
+	}
+}

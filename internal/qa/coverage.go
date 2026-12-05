@@ -257,8 +257,10 @@ func (t Trace) mapped(refs []TestRef, exit int, report Outcomes) (string, string
 		return Fail, "does not exist: " + strings.Join(missing, ", ")
 	case len(notRun) > 0:
 		return Unverified, "did not run: " + strings.Join(notRun, ", ")
-	case !ran.Known() && exit != 0:
-		return Unverified, fmt.Sprintf("exit %d with no per-test output", exit)
+	case !ran.Known():
+		// A mapped test passes only on its own result: an exit code says nothing about which
+		// tests ran, and a name in a file may be a comment or a helper.
+		return Unverified, fmt.Sprintf("exit %d with no per-test results; use a qa command that prints them (go test -v or -json, or a JUnit or JSON report)", exit)
 	}
 	return Pass, ""
 }

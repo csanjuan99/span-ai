@@ -1498,7 +1498,9 @@ func (r *runner) doQA(ctx context.Context) (string, string, error) {
 		// An unreadable prove statement cannot be reused; qa runs its own command.
 		log.Printf("prove statement %s: %v", r.cur.ID, readErr)
 	}
-	if hadProve && r.reusableQA(prev, command, ctx) {
+	// A mapped criterion is judged on its tests' own results, which only a run of the command
+	// prints, so prove's pass is not reused for it.
+	if hadProve && len(trace.Mapped) == 0 && r.reusableQA(prev, command, ctx) {
 		gate := qa.JudgeTrace(lines, 0, trace, qa.Outcomes{})
 		gate.Command = command
 		gate.Evidence = "prove"
