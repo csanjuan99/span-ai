@@ -106,7 +106,8 @@ func (g Git) guardStaged(ctx context.Context) ([]string, error) {
 		if path == "" {
 			continue
 		}
-		if junkPath.MatchString(path) && !allowed(path, g.Allow) {
+		// The add leaves work logs out, but one the agent staged itself is still in the index.
+		if (junkPath.MatchString(path) && !allowed(path, g.Allow)) || g.isWorkLog(path) {
 			if _, err := g.output(ctx, "reset", "-q", "--", path); err != nil {
 				return nil, err
 			}

@@ -91,3 +91,16 @@ func TestATrackedWorkLogThatChangedIsNeitherCommittedNorDirty(t *testing.T) {
 		t.Fatalf("dirty=%v err=%v", dirty, err)
 	}
 }
+
+func TestAWorkLogTheAgentStagedItselfIsStillLeftOut(t *testing.T) {
+	dir := repo(t)
+	commitAll(t, dir, "README.md", "base\n")
+	writeFiles(t, dir, map[string]string{"odd/tasks/sal-14-users.md": "# work log\n", "users.go": "package users\n"})
+	git(t, dir, "add", "odd/tasks/sal-14-users.md")
+	if _, err := (Git{Dir: dir}).Commit(context.Background(), "feat: users"); err != nil {
+		t.Fatal(err)
+	}
+	if files := tracked(t, dir); strings.Contains(files, "odd/") || !strings.Contains(files, "users.go") {
+		t.Fatalf("tracked %q", files)
+	}
+}

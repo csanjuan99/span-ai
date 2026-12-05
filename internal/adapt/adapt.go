@@ -172,6 +172,17 @@ func (g Git) workLogs() []string {
 	return out
 }
 
+// isWorkLog reports whether a repository path is under a work-log folder this repository does
+// not take into commits.
+func (g Git) isWorkLog(path string) bool {
+	for _, dir := range g.workLogs() {
+		if strings.HasPrefix(path, dir+"/") {
+			return true
+		}
+	}
+	return false
+}
+
 // Commit stages what the run may change (never .span, span.yaml or an agent's work log),
 // commits it with message and returns the commit the checkout is on. When only build output
 // was left behind it makes no commit and returns the current one.
