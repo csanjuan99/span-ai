@@ -34,15 +34,20 @@ func TestBuildRequiresODDAndRefusesDelivery(t *testing.T) {
 	}
 }
 
-func TestBuildNamesAcceptanceIDsAndThePlaywrightAid(t *testing.T) {
+func TestBuildAsksForATestMapAndNeverForIDsInTheCode(t *testing.T) {
 	got := Build(Input{
 		Stage: "build", FeaturePath: "odd/tasks/payments.md",
-		Acceptance: []string{"AC-1"}, Browser: true,
+		Acceptance: []string{"AC-1"}, Browser: true, CoveragePath: "/w/.span/runs/r/coverage.json",
 		Manifest: "mcp: @playwright/mcp --caps=testing",
 	})
-	for _, want := range []string{"AC-1", "getByRole", "@playwright/mcp --caps=testing", "not the gate"} {
+	for _, want := range []string{"AC-1", "/w/.span/runs/r/coverage.json", "by the behavior it checks", "getByRole", "@playwright/mcp --caps=testing", "not the gate"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("missing %q\n%s", want, got)
+		}
+	}
+	for _, gone := range []string{"test declaration line", "A comment is not enough"} {
+		if strings.Contains(got, gone) {
+			t.Fatalf("the prompt still asks for ids in test declarations: %q\n%s", gone, got)
 		}
 	}
 }

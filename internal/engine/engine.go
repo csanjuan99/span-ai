@@ -1060,6 +1060,12 @@ func (r *runner) doBuild(ctx context.Context) (string, string, error) {
 		if verdict, reason, asked, err := r.takeDecisionFile(build); asked || err != nil {
 			return verdict, reason, err
 		}
+		if tooLarge, err := r.keepCoverage(); err != nil || tooLarge {
+			if err != nil {
+				return "", "", err
+			}
+			return r.record(build, statement.Hold, "the agent wrote a test map larger than Span reads", nil)
+		}
 	}
 	path := featurePath(r.opt.Workspace, r.cur.Feature)
 	if err := feature.Valid(path); err != nil {
@@ -1462,16 +1468,21 @@ func (r *runner) doQA(ctx context.Context) (string, string, error) {
 		return "", "", err
 	}
 	command := r.opt.Policy.QACommand(r.browserQA())
-	covered, coverErr := qa.Covered(r.opt.Workspace, lines)
-	if coverErr != nil {
-		return "", "", coverErr
+	trace, traceErr := r.trace(lines)
+	var bad *badMap
+	if errors.As(traceErr, &bad) {
+		reason := bad.Error() + "; rewrite " + qa.CoverageFile
+		if err := r.writeGate(unverifiedGate(command, lines, reason)); err != nil {
+			return "", "", err
+		}
+		r.last = failure{Fingerprint: statement.Signature(command, reason)}
+		return r.record(qaSt, "iterate", "acceptance gate "+qa.Unverified+": "+reason, nil)
+	}
+	if traceErr != nil {
+		return "", "", traceErr
 	}
 	if command == "" || prove.Prose(command) {
-		gate := qa.Gate{Command: command, Verdict: qa.Unverified, Checks: make([]qa.Check, 0, len(lines))}
-		for _, line := range lines {
-			gate.Checks = append(gate.Checks, qa.Check{ID: line.ID, Result: qa.Unverified})
-		}
-		if err := r.writeGate(gate); err != nil {
+		if err := r.writeGate(unverifiedGate(command, lines, "")); err != nil {
 			return "", "", err
 		}
 		reason := "qa command is missing"
@@ -1488,7 +1499,7 @@ func (r *runner) doQA(ctx context.Context) (string, string, error) {
 		log.Printf("prove statement %s: %v", r.cur.ID, readErr)
 	}
 	if hadProve && r.reusableQA(prev, command, ctx) {
-		gate := qa.Judge(lines, 0, covered, qa.Outcomes{})
+		gate := qa.JudgeTrace(lines, 0, trace, qa.Outcomes{})
 		gate.Command = command
 		gate.Evidence = "prove"
 		// Only a pass is explained by the reuse. When the gate does not pass, its own reason is
@@ -1527,12 +1538,15 @@ func (r *runner) doQA(ctx context.Context) (string, string, error) {
 		return "", "", findErr
 	}
 	greenBefore := hadProve && prev.GitSHA != "" && prev.GitSHA == r.cur.GitSHA && provePassed(prev, command)
+	if !outcomes.Known() {
+		trace.Ran = qa.GoOutcomes(out.Text)
+	}
 	if out.ExitCode != 0 && !greenBefore {
-		if verdict, reason, ok, err := r.excusedQA(lines, covered, outcomes, reportPath, item, out); ok || err != nil {
+		if verdict, reason, ok, err := r.excusedQA(lines, trace, outcomes, reportPath, item, out); ok || err != nil {
 			return verdict, reason, err
 		}
 	}
-	gate := qa.Judge(lines, out.ExitCode, covered, outcomes)
+	gate := qa.JudgeTrace(lines, out.ExitCode, trace, outcomes)
 	gate.Command = command
 	gate.Report = reportPath
 	if err := r.writeGate(gate); err != nil {
@@ -1553,6 +1567,15 @@ func (r *runner) doQA(ctx context.Context) (string, string, error) {
 		return r.record(qaSt, statement.Advance, "acceptance gate passed", fill)
 	}
 	return r.record(qaSt, "iterate", "acceptance gate "+gate.Verdict+": "+gate.Reason, fill)
+}
+
+// unverifiedGate is a gate that could not judge any criterion. reason says why, when known.
+func unverifiedGate(command string, lines []qa.Line, reason string) qa.Gate {
+	gate := qa.Gate{Command: command, Verdict: qa.Unverified, Reason: reason, Checks: make([]qa.Check, 0, len(lines))}
+	for _, line := range lines {
+		gate.Checks = append(gate.Checks, qa.Check{ID: line.ID, Result: qa.Unverified})
+	}
+	return gate
 }
 
 // reusableQA reports whether this exact command already passed on this commit in a
@@ -2222,7 +2245,8 @@ func (r *runner) promptInput(stage, failure string) prompt.Input {
 		Decisions: overlay.Render(entries, r.cur.BriefEpoch),
 		Rules:     r.rulesFor(stage),
 		Stage:     stage, FeaturePath: featurePath(r.opt.Workspace, r.cur.Feature), DecisionPath: r.decisionFor(stage),
-		Brief: r.opt.Brief, Instructions: text, Answers: readAnswers(r.spanDir()),
+		CoveragePath: r.coverageFor(stage, ids),
+		Brief:        r.opt.Brief, Instructions: text, Answers: readAnswers(r.spanDir()),
 		Handoffs: handoff.Paths(r.cur.ID, names),
 		Failure:  failure, Manifest: manifest,
 		Standards: harness.Catalog(root), Acceptance: ids, Browser: browser,
@@ -2439,6 +2463,9 @@ func (r *runner) publish(event Event) {
 
 func (r *runner) receiptExists(env, sha string) bool {
 	_, err := os.Stat(r.receiptPath(env, sha))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		log.Printf("receipt %s %s: %v", r.cur.ID, env, err)
+	}
 	return err == nil
 }
 
@@ -2649,6 +2676,70 @@ func (r *runner) rulesFor(stage string) string {
 	}
 	return r.rulesText()
 }
+
+// coverageFor is where the build agent reports which tests cover each criterion. A brief
+// without criteria has nothing to map.
+func (r *runner) coverageFor(stage string, ids []string) string {
+	if stage != build || len(ids) == 0 {
+		return ""
+	}
+	return filepath.Join(r.agentDir(), qa.CoverageFile)
+}
+
+// keepCoverage moves the test map the build agent wrote into the run directory, where the gate
+// reads it. A build that wrote none keeps the map of the build before it. The bytes are kept
+// as written: the gate says what is wrong with a map it cannot read. tooLarge is set when the
+// map is larger than Span reads, which nothing but a person can sort out.
+func (r *runner) keepCoverage() (tooLarge bool, err error) {
+	from, to := filepath.Join(r.agentDir(), qa.CoverageFile), filepath.Join(r.spanDir(), qa.CoverageFile)
+	if from == to {
+		return false, nil
+	}
+	raw, err := readCapped(from, qa.MaxCoverage)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return false, nil
+	case errors.Is(err, errTooLarge):
+		return true, os.Remove(from)
+	case err != nil:
+		return false, err
+	}
+	if err := fsutil.WriteAtomic(to, raw); err != nil {
+		return false, err
+	}
+	return false, os.Remove(from)
+}
+
+// trace is what ties the criteria to tests: the map the build agent reported, which of its
+// tests their files hold, and the declarations that name an id.
+func (r *runner) trace(lines []qa.Line) (qa.Trace, error) {
+	declared, err := qa.Covered(r.opt.Workspace, lines)
+	if err != nil {
+		return qa.Trace{}, err
+	}
+	trace := qa.Trace{Declared: declared}
+	raw, err := readCapped(filepath.Join(r.spanDir(), qa.CoverageFile), qa.MaxCoverage)
+	if errors.Is(err, os.ErrNotExist) {
+		return trace, nil
+	}
+	if err != nil {
+		return trace, err
+	}
+	trace.Mapped, err = qa.ParseCoverage(raw)
+	if err != nil {
+		// What is wrong with the map is the build agent's to fix, so it reaches the gate's
+		// reason instead of stopping the run.
+		return trace, &badMap{err}
+	}
+	trace.Absent, err = qa.Absent(r.opt.Workspace, trace.Mapped)
+	return trace, err
+}
+
+// badMap is a test map the gate cannot read.
+type badMap struct{ err error }
+
+// Error says what is wrong with the map.
+func (e *badMap) Error() string { return e.err.Error() }
 
 // decisionFor is the request file the stage may write: only build has one.
 func (r *runner) decisionFor(stage string) string {

@@ -24,7 +24,7 @@ S5. "Add one test per behavior above, plus one test proving that a repository th
 
 - [x] T1 (S3, S5) inline: `git add` excludes `odd/` (unless `commit.allow` lists it) and `Dirty` ignores it. RED: hook rejected `odd/tasks/sal-14-…`; GREEN: `go test ./internal/adapt` ok.
 - [x] T2 (S2, S4, S5) inline: first hook rejection opens a decision with the staged files; Retry on it is commit-only; the build agent's request files are read from its own workspace `.span/runs/<id>/`, and an agent call that errors still registers its decision; build prompt says AGENTS.md wins.
-- [ ] T3 (S1, S5) inline: build agent writes `coverage.json`; Span keeps it in the run dir; the gate judges mapped tests by name in the report or the go test output, falls back to ids on declarations; prompt drops the id instruction.
+- [x] T3 (S1, S5) inline: build agent writes `coverage.json`; Span keeps it in the run dir; the gate judges mapped tests by name in the report or the go test output, falls back to ids on declarations; prompt drops the id instruction.
 
 Route evidence: one parent, units share `engine.go` and `prompt.go`, so no parallel writers.
 
@@ -39,3 +39,8 @@ L3 Decision: the request and coverage files are read from the agent's workspace 
 L4 T1 done in 307ee36. The repo's own hook (GGA) asked for doc comments on `RefusedCommit` methods; added.
 
 L5 T2: every hook rejection opens `decision.FromCommit` (first one titled "rejected", repeats "keeps rejecting"), with a "files in the rejected commit" evidence entry from `adapt.RefusedCommit.StagedFiles`. Retry on a commit-rejected decision is commit-only. The prompt names `<workspace>/.span/runs/<id>/decision.json`; Span reads it and the run dir, and also after an agent call that failed. Decision: `TestARequestFileFromARunThatDiedIsNotTakenByTheNextBuild` encoded "a crashed agent's request is dropped", which S4 forbids; it now pins the real protection (a file left by a process that died before Span read it is removed before the next build) because the old assertion contradicts "never ignored". RED: 9 failures (no decision on first rejection, path outside workspace, failed agent's request dropped). GREEN: engine, prompt, blocker, decision ok.
+
+L6 T2 done in 23b9e5f.
+
+L7 T3: the build prompt asks for `coverage.json` in `<workspace>/.span/runs/<id>/` and tells the agent to name tests by behavior; `keepCoverage` moves it to the run dir after each build (a build that writes none keeps the last map; one over 256 KiB holds). `qa.JudgeTrace` judges a mapped criterion by its tests in the report or, without one, in the `go test -v`/`-json` output (`qa.GoOutcomes`); failed or absent (not in output nor in its file) fails, in its file but not printed is unverified; a criterion without a map falls back to the id-on-declaration check. Reasons name the criteria; each check carries `detail`. A map the gate cannot parse makes the gate unverified with what is wrong and returns to build. Decision: the Go output is used only for mapped criteria, because ids in Go subtests (`t.Run("AC-1")`) are not top-level cases and would turn passing id-named criteria unverified. RED: compile failure on the missing API, then the pass/fail/absent/unmapped assertions; GREEN: qa, prompt, engine ok.
+Follow-ups (not in scope): `provePlan` still scopes the focused band only by id declarations (`qa.Scope`), and the page's file/line column (`qa.Present`) shows nothing for a mapped criterion.

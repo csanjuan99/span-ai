@@ -150,12 +150,12 @@ func (r *runner) logLine(line string) {
 // criterion still decides. ok is false when nothing was excused or a criterion still
 // fails; the caller then judges the run exactly as before. The caller never calls this
 // when the same command passed on this commit, so an inconclusive result still wins.
-func (r *runner) excusedQA(lines []qa.Line, covered map[string]bool, outcomes qa.Outcomes, reportPath string, item statement.Command, out prove.Output) (string, string, bool, error) {
+func (r *runner) excusedQA(lines []qa.Line, trace qa.Trace, outcomes qa.Outcomes, reportPath string, item statement.Command, out prove.Output) (string, string, bool, error) {
 	excuse := r.excuse()
 	if excuse == nil || out.Truncated {
 		return "", "", false, nil
 	}
-	gate := qa.Judge(lines, 0, covered, outcomes)
+	gate := qa.JudgeTrace(lines, 0, trace, outcomes)
 	if gate.Verdict != qa.Pass || !excuse(item.Command, out) {
 		return "", "", false, nil
 	}

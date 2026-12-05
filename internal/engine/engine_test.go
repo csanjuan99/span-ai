@@ -209,9 +209,11 @@ func (r *fakeRelease) Run(_ context.Context, command, _, _ string) error {
 }
 
 type scriptCheck struct {
-	calls     []string
-	fail      int
-	text      string
+	calls []string
+	fail  int
+	text  string
+	// okText is what a command that passes prints.
+	okText    string
 	byCommand map[string]int
 	texts     map[string]string
 	failAfter map[string]int
@@ -235,13 +237,13 @@ func (s *scriptCheck) Run(_ context.Context, command, _ string) (prove.Output, e
 			s.byCommand[command] = left - 1
 			return prove.Output{ExitCode: 1, Text: s.texts[command]}, nil
 		}
-		return prove.Output{}, nil
+		return prove.Output{Text: s.okText}, nil
 	}
 	if s.fail > 0 {
 		s.fail--
 		return prove.Output{ExitCode: 1, Text: s.text}, nil
 	}
-	return prove.Output{}, nil
+	return prove.Output{Text: s.okText}, nil
 }
 
 func baseOpt(t *testing.T) (Options, *fakeAgents, *fakeSource, *fakeReview, *fakeRelease, *scriptCheck) {
@@ -900,7 +902,7 @@ func TestQAReuseNamesTheCriteriaNoTestDeclares(t *testing.T) {
 	if got.Verdict != statement.Hold {
 		t.Fatalf("%+v", got)
 	}
-	if !strings.Contains(got.Reason, "no test declaration") {
+	if !strings.Contains(got.Reason, "no mapped test") || !strings.Contains(got.Reason, "AC-1") {
 		t.Fatalf("the hold hides why the criteria are unverified: %q", got.Reason)
 	}
 }

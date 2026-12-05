@@ -6,6 +6,7 @@ earlier work is recorded only in `odd/tasks/`, one document per feature:
 
 ## Unreleased
 
+- **Changed**: the acceptance gate no longer needs story or criterion ids in the repository. The build agent names tests by behavior and reports which tests cover each criterion in a `coverage.json` that Span keeps in the run directory; the gate passes a criterion when its mapped tests exist and passed in the run's output, fails it when one failed or does not exist, and names each criterion with no mapped test as unverified. Ids on test declarations still count when there is no map. Each gate check now carries a `detail`.
 - **Fixed**: every commit the repository's hook rejects now holds with an open decision (`./span decision show`, `choose`) that quotes the hook and lists the files the commit carried. Before, the first rejection held with no decision and no way out. Answering *I changed the rule or the hook* retries only the commit.
 - **Fixed**: a decision the build agent writes is registered. The prompt now names `.span/runs/<id>/decision.json` inside the agent's workspace, which a worktree run's agent can reach; the run directory is still read, and so is a request from an agent that failed.
 - **Changed**: the build prompt tells the agent to follow the repository's `AGENTS.md` and hooks: when Span's instructions conflict with them, the repository's rule wins, and the agent never edits `AGENTS.md` to fit Span.
