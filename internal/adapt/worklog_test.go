@@ -74,3 +74,20 @@ func TestAnIgnoredWorkLogDoesNotBreakTheCommit(t *testing.T) {
 		t.Fatalf("tracked %q", files)
 	}
 }
+
+func TestATrackedWorkLogThatChangedIsNeitherCommittedNorDirty(t *testing.T) {
+	dir := repo(t)
+	writeFiles(t, dir, map[string]string{"odd/tasks/payments.md": "v1\n"})
+	commitAll(t, dir, "README.md", "base\n")
+	writeFiles(t, dir, map[string]string{"odd/tasks/payments.md": "v2\n", "pay.go": "package pay\n"})
+	g := Git{Dir: dir}
+	if _, err := g.Commit(context.Background(), "feat"); err != nil {
+		t.Fatal(err)
+	}
+	if got := git(t, dir, "show", "--name-only", "--format=", "HEAD"); strings.TrimSpace(got) != "pay.go" {
+		t.Fatalf("HEAD took %q", got)
+	}
+	if dirty, err := g.Dirty(context.Background()); err != nil || dirty {
+		t.Fatalf("dirty=%v err=%v", dirty, err)
+	}
+}

@@ -155,3 +155,17 @@ func TestARepositoryThatNamesTestsAfterTheIDsStillPassesTheGate(t *testing.T) {
 		t.Fatalf("result %+v gate %+v builds %d", got, gate, agents.builds)
 	}
 }
+
+func TestAnInPlaceRunWithARelativeStateRootKeepsTheTestMap(t *testing.T) {
+	opt, _, _ := mappedRun(t, "Charges the card.\n", chargesMapped,
+		"=== RUN   TestChargesTheCard\n--- PASS: TestChargesTheCard (0.00s)\nPASS\nok  \tpay\t0.1s\n", false)
+	t.Chdir(opt.Workspace)
+	opt.Root = filepath.Join(".span", "runs")
+	got, err := Start(context.Background(), opt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gate := readGate(t, opt, got.ID); gate.Verdict != qa.Pass {
+		t.Fatalf("the test map was lost: %+v", gate)
+	}
+}

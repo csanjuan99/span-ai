@@ -103,7 +103,27 @@ func declares(path, test string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return strings.Contains(string(raw), ownName(test)), nil
+	text := string(raw)
+	if !strings.Contains(text, ownName(test)) {
+		return false, nil
+	}
+	// go test prints a subtest's spaces as underscores; the file may hold either.
+	for _, sub := range subtests(test) {
+		if !strings.Contains(text, sub) && !strings.Contains(text, strings.ReplaceAll(sub, "_", " ")) {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+// subtests are the names under a Go test in a mapped name: TestPay/charges/declined gives
+// charges and declined. Any other name has none.
+func subtests(test string) []string {
+	parent, rest, ok := strings.Cut(test, "/")
+	if !ok || !strings.HasPrefix(parent, "Test") || strings.Contains(test, " > ") {
+		return nil
+	}
+	return strings.Split(rest, "/")
 }
 
 func ownName(test string) string {
@@ -113,12 +133,18 @@ func ownName(test string) string {
 	if i := strings.Index(test, "/"); i > 0 && strings.HasPrefix(test, "Test") {
 		test = test[:i]
 	}
-	return strings.TrimSpace(test)
+	test = strings.TrimSpace(test)
+	// A JUnit name is written Class.case or package.Class#case; the file holds the case.
+	if !strings.ContainsAny(test, " \t") {
+		if i := strings.LastIndexAny(test, ".#"); i >= 0 && i < len(test)-1 {
+			test = test[i+1:]
+		}
+	}
+	return test
 }
 
-// forTest answers whether the run printed this test, and whether it failed. A report names a
-// case with its suite ("suite > case", "Class.case") and Go names a subtest under its parent,
-// so the name may end the printed one or start it. A failure wins over a pass.
+// forTest answers whether the run printed this test, and whether it failed. A failure wins
+// over a pass. See sameTest for how names are compared.
 func (o Outcomes) forTest(name string) (failed bool, ok bool) {
 	for _, test := range o.Tests {
 		if !sameTest(test.Name, name) {
@@ -132,16 +158,33 @@ func (o Outcomes) forTest(name string) (failed bool, ok bool) {
 	return false, ok
 }
 
+// sameTest reports whether a printed name is the mapped test. Runners print a case with the
+// suite before it, joined in their own way ("Suite case", "com.pkg.Class case"), while the
+// agent may write "Suite > case" or "Class.case": the mapped words must end the printed ones.
+// Go prints only top-level tests, so a mapped subtest is judged by its parent.
 func sameTest(printed, name string) bool {
-	if printed == name || strings.HasPrefix(printed, name+"/") {
+	if printed == name || strings.HasPrefix(name, printed+"/") || strings.HasPrefix(printed, name+"/") {
 		return true
 	}
-	for _, sep := range []string{" ", ">", ".", "/", "#"} {
-		if strings.HasSuffix(printed, sep+name) {
-			return true
+	want, got := nameWords(name), nameWords(printed)
+	if len(want) == 0 || len(want) > len(got) {
+		return false
+	}
+	tail := got[len(got)-len(want):]
+	for i := range want {
+		if tail[i] != want[i] {
+			return false
 		}
 	}
-	return false
+	return true
+}
+
+// nameWords splits a test name on the separators runners and people put between a suite and
+// its case.
+func nameWords(name string) []string {
+	return strings.FieldsFunc(name, func(r rune) bool {
+		return r == ' ' || r == '\t' || r == '>' || r == '.' || r == '#'
+	})
 }
 
 // GoOutcomes reads the per-test results of a `go test -v` or `go test -json` run. A skipped
@@ -184,6 +227,12 @@ func (t Trace) mapped(refs []TestRef, exit int, report Outcomes) (string, string
 	}
 	var failed, missing, notRun []string
 	for _, ref := range refs {
+		// Go prints only the parent of a subtest, so a subtest that was never written would
+		// pass on its parent's result: it has to be in its file first.
+		if len(subtests(ref.Test)) > 0 && t.Absent[ref] {
+			missing = append(missing, ref.String())
+			continue
+		}
 		if ran.Known() {
 			bad, ok := ran.forTest(ref.Test)
 			switch {

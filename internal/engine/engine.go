@@ -1194,7 +1194,7 @@ func (r *runner) decisionPath() string {
 // directory an earlier prompt named. The same path is listed once.
 func (r *runner) decisionPaths() []string {
 	paths := []string{r.decisionPath()}
-	if legacy := filepath.Join(r.spanDir(), "decision.json"); legacy != paths[0] {
+	if legacy := filepath.Join(r.spanDir(), "decision.json"); !sameFile(legacy, paths[0]) {
 		paths = append(paths, legacy)
 	}
 	return paths
@@ -2692,7 +2692,7 @@ func (r *runner) coverageFor(stage string, ids []string) string {
 // map is larger than Span reads, which nothing but a person can sort out.
 func (r *runner) keepCoverage() (tooLarge bool, err error) {
 	from, to := filepath.Join(r.agentDir(), qa.CoverageFile), filepath.Join(r.spanDir(), qa.CoverageFile)
-	if from == to {
+	if sameFile(from, to) {
 		return false, nil
 	}
 	raw, err := readCapped(from, qa.MaxCoverage)
@@ -2708,6 +2708,20 @@ func (r *runner) keepCoverage() (tooLarge bool, err error) {
 		return false, err
 	}
 	return false, os.Remove(from)
+}
+
+// sameFile reports whether two paths name one file, whether they are written relative or
+// absolute. A run in place keeps its run directory inside the agent's workspace, and moving a
+// file onto itself would delete it.
+func sameFile(a, b string) bool {
+	absA, errA := filepath.Abs(a)
+	absB, errB := filepath.Abs(b)
+	if errA == nil && errB == nil && absA == absB {
+		return true
+	}
+	infoA, errA := os.Stat(a)
+	infoB, errB := os.Stat(b)
+	return errA == nil && errB == nil && os.SameFile(infoA, infoB)
 }
 
 // trace is what ties the criteria to tests: the map the build agent reported, which of its
