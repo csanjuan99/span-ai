@@ -26,7 +26,12 @@ type Blocker struct {
 	Count int `json:"count"`
 	// Evidence is the tail of what the repository said, without terminal colors.
 	Evidence string `json:"evidence"`
+	// Files are the files the refused commit carried, which the hook judged.
+	Files []string `json:"files,omitempty"`
 }
+
+// staged is a commit error that knows the files it carried.
+type staged interface{ StagedFiles() []string }
 
 // Retryable reports whether running the stage again can still change the outcome. The
 // same failure twice means the agent did not fix it, and a third identical run would only
@@ -81,6 +86,10 @@ func FromCommit(err error, prev *Blocker) *Blocker {
 	}
 	if prev != nil && prev.Class == b.Class && prev.Fingerprint == b.Fingerprint {
 		b.Count = prev.Count + 1
+	}
+	var carried staged
+	if errors.As(err, &carried) {
+		b.Files = carried.StagedFiles()
 	}
 	return b
 }

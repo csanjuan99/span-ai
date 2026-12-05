@@ -56,6 +56,7 @@ func conflictLine(in Input) string {
 // Build requires Gentle AI ODD before any product code.
 func Build(in Input) string {
 	var extra strings.Builder
+	extra.WriteString("Follow this repository's AGENTS.md and the rules its hooks enforce. When an instruction from Span conflicts with one of them, the repository's rule wins: follow the rule. Never edit AGENTS.md to fit Span.\n")
 	if len(in.Acceptance) > 0 {
 		fmt.Fprintf(&extra, "Add one test per acceptance id in the project's test runner: %s.\n", strings.Join(in.Acceptance, ", "))
 		extra.WriteString("Each id must appear on a test declaration line, as AC-1 or AC1. A comment is not enough. Use func Test, test(, it(, or def test_.\n")

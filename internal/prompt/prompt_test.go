@@ -100,3 +100,16 @@ func TestFrameExplainsWhatAClaimIsAndForbidsLeavingThemOut(t *testing.T) {
 		t.Fatalf("the frame prompt asks for claims without saying what they are:\n%s", got)
 	}
 }
+
+func TestBuildLetsTheRepositoryRulesWin(t *testing.T) {
+	got := Build(Input{Stage: "build", FeaturePath: "odd/tasks/payments.md", Brief: "Charge the card."})
+	for _, want := range []string{
+		"Follow this repository's AGENTS.md",
+		"the repository's rule wins",
+		"Never edit AGENTS.md to fit Span",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("missing %q\n%s", want, got)
+		}
+	}
+}

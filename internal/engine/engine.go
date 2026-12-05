@@ -1038,13 +1038,23 @@ func (r *runner) doBuild(ctx context.Context) (string, string, error) {
 	r.cur.CommitOnly = false
 	if !commitOnly {
 		// A request file left by an earlier run that died is not this run's question.
-		if err := os.Remove(r.decisionPath()); err != nil && !errors.Is(err, os.ErrNotExist) {
+		for _, path := range r.decisionPaths() {
+			if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return "", "", err
+			}
+		}
+		if err := os.MkdirAll(r.agentDir(), 0o755); err != nil {
 			return "", "", err
 		}
 		in := r.promptInput(build, r.failurePacket())
 		call, cancel := r.agentCall(ctx, build)
 		defer cancel()
 		if err := r.opt.Agents.Build(call, target, r.opt.Workspace, prompt.Build(in)); err != nil {
+			// An agent that asked a person and then failed still asked: its question is the
+			// way forward, not the failure.
+			if verdict, reason, asked, takeErr := r.takeDecisionFile(build); asked || takeErr != nil {
+				return verdict, reason, takeErr
+			}
 			return r.agentBlocked(call, build, err)
 		}
 		if verdict, reason, asked, err := r.takeDecisionFile(build); asked || err != nil {
@@ -1162,22 +1172,50 @@ func (r *runner) logAnswer(req *decision.Request, option decision.Option, body s
 	return err
 }
 
+// agentDir is where the build agent leaves files for Span: inside its own workspace, under
+// .span, which no commit takes. An agent may not write outside its workspace, and a run in
+// a worktree keeps its run directory outside of it.
+func (r *runner) agentDir() string {
+	return filepath.Join(r.opt.Workspace, ".span", "runs", r.cur.ID)
+}
+
 // decisionPath is where the build agent leaves a request for a person.
 func (r *runner) decisionPath() string {
-	return filepath.Join(r.spanDir(), "decision.json")
+	return filepath.Join(r.agentDir(), "decision.json")
+}
+
+// decisionPaths are every place a request may be: the one the prompt names, and the run
+// directory an earlier prompt named. The same path is listed once.
+func (r *runner) decisionPaths() []string {
+	paths := []string{r.decisionPath()}
+	if legacy := filepath.Join(r.spanDir(), "decision.json"); legacy != paths[0] {
+		paths = append(paths, legacy)
+	}
+	return paths
 }
 
 // takeDecisionFile reads the request the agent left, if any, and parks the run on it. The
 // file is removed either way, so a request is read once. asked is true when the stage
 // ended here: with an open question, or with a request Span could not accept.
 func (r *runner) takeDecisionFile(stage string) (verdict, reason string, asked bool, err error) {
-	raw, readErr := readCapped(r.decisionPath(), decision.MaxFile)
+	for _, path := range r.decisionPaths() {
+		verdict, reason, asked, err = r.takeDecisionAt(stage, path)
+		if asked || err != nil {
+			return verdict, reason, asked, err
+		}
+	}
+	return "", "", false, nil
+}
+
+// takeDecisionAt reads one request file. See takeDecisionFile.
+func (r *runner) takeDecisionAt(stage, path string) (verdict, reason string, asked bool, err error) {
+	raw, readErr := readCapped(path, decision.MaxFile)
 	if errors.Is(readErr, os.ErrNotExist) {
 		return "", "", false, nil
 	}
 	if errors.Is(readErr, errTooLarge) {
 		// Said like any request Span cannot show, instead of failing the whole run.
-		if err := os.Remove(r.decisionPath()); err != nil {
+		if err := os.Remove(path); err != nil {
 			log.Printf("decision file %s: %v", r.cur.ID, err)
 		}
 		verdict, reason, err = r.record(stage, statement.Hold, "the agent asked for a decision Span cannot show: "+readErr.Error(), nil)
@@ -1187,7 +1225,7 @@ func (r *runner) takeDecisionFile(stage string) (verdict, reason string, asked b
 		return "", "", true, readErr
 	}
 	// A request that cannot be removed would be read again and asked twice.
-	if rmErr := os.Remove(r.decisionPath()); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+	if rmErr := os.Remove(path); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
 		return "", "", true, rmErr
 	}
 	req, parseErr := decision.Parse(raw, stage, r.opt.now())
@@ -1213,12 +1251,10 @@ func (r *runner) commitBlocked(err error) (string, string, error) {
 	r.journal("blocker", map[string]string{
 		"class": b.Class, "fingerprint": b.Fingerprint, "count": strconv.Itoa(b.Count),
 	})
-	reason := b.Summary()
-	if !b.Retryable() {
-		req := decision.FromCommit(b, build, r.opt.now())
-		r.cur.Decision = &req
-		reason += ". Decision needed: answer it on the desk to go on"
-	}
+	// Every rejection asks a person: resuming alone would meet the same hook again.
+	req := decision.FromCommit(b, build, r.opt.now())
+	r.cur.Decision = &req
+	reason := b.Summary() + ". Decision needed: read it with ./span decision show " + r.cur.ID + " and answer with ./span decision choose, or on the desk"
 	return r.record(build, statement.Hold, reason, func(s *statement.Statement) {
 		s.Fingerprint = b.Fingerprint
 		s.Commands = []statement.Command{{
@@ -2676,7 +2712,7 @@ func Decide(ctx context.Context, opt Options, id string, answer decision.Answer)
 		// A question the build agent raised about the commit is answered by trying the
 		// commit again, as its prompt says, not by paying for another agent run.
 		r.cur.CommitOnly = option.Then == decision.Retry && req.Stage == build &&
-			(req.Class == decision.Question || req.Class == decision.Conflict)
+			(req.Class == decision.Question || req.Class == decision.Conflict || req.Class == decision.CommitRejected)
 	}
 	if err := r.save(); err != nil {
 		return Result{}, err

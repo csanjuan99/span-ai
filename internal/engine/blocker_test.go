@@ -13,9 +13,19 @@ import (
 
 const hookOutput = "git commit -m feat(payments): span x: exit status 1: \n\x1b[0;36mSTATUS: FAILED\x1b[0m\nsrc/Modal.tsx:10 - submit enabled while invalid - keep the button disabled"
 
-func TestARejectedCommitIsAClassifiedBlockerThatStopsSpendingAgentRuns(t *testing.T) {
+// refused is a commit the hook rejected, carrying the files it was given, as adapt.Git returns it.
+type refused struct {
+	text  string
+	files []string
+}
+
+func (e refused) Error() string { return e.text }
+
+func (e refused) StagedFiles() []string { return e.files }
+
+func TestTheFirstHookRejectionHoldsWithADecisionToAnswer(t *testing.T) {
 	opt, agents, source, _, _, _ := baseOpt(t)
-	source.commitErr = errors.New(hookOutput)
+	source.commitErr = refused{text: hookOutput, files: []string{"src/Modal.tsx", "src/Modal.test.tsx"}}
 
 	got, err := Start(context.Background(), opt)
 	if err != nil {
@@ -24,63 +34,72 @@ func TestARejectedCommitIsAClassifiedBlockerThatStopsSpendingAgentRuns(t *testin
 	if got.Verdict != "hold" || !strings.Contains(got.Reason, "commit rejected") {
 		t.Fatalf("first rejection = %s %q", got.Verdict, got.Reason)
 	}
-	cur := readCursor(t, opt, got.ID)
-	if cur.Blocker == nil || cur.Blocker.Class != "commit-rejected" || cur.Blocker.Count != 1 {
-		t.Fatalf("blocker = %+v", cur.Blocker)
+	snap, err := Load(opt.Root, got.ID)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if strings.Contains(cur.Blocker.Evidence, "\x1b") || !strings.Contains(cur.Blocker.Evidence, "keep the button disabled") {
-		t.Fatalf("evidence = %q", cur.Blocker.Evidence)
+	b, d := snap.Cursor.Blocker, snap.Cursor.Decision
+	if b == nil || b.Class != "commit-rejected" || b.Count != 1 {
+		t.Fatalf("blocker = %+v", b)
+	}
+	if strings.Contains(b.Evidence, "\x1b") || !strings.Contains(b.Evidence, "keep the button disabled") {
+		t.Fatalf("evidence = %q", b.Evidence)
+	}
+	if d == nil || d.Class != "commit-rejected" || d.Validate() != nil {
+		t.Fatalf("the first rejection opened no decision: %+v", d)
+	}
+	var said, files bool
+	for _, e := range d.Evidence {
+		said = said || strings.Contains(e.Excerpt, "keep the button disabled")
+		files = files || (strings.Contains(e.Excerpt, "src/Modal.tsx") && strings.Contains(e.Excerpt, "src/Modal.test.tsx"))
+	}
+	if !said || !files {
+		t.Fatalf("the decision lacks the hook output or the rejected files: %+v", d.Evidence)
 	}
 
-	// The first resume still gives the agent a chance, and tells it what the hook said.
+	// While it is open, resuming spends nothing.
 	if _, err := Resume(context.Background(), opt, got.ID); err != nil {
+		t.Fatal(err)
+	}
+	if agents.builds != 1 || source.commits != 1 {
+		t.Fatalf("resume acted on an open decision: builds %d commits %d", agents.builds, source.commits)
+	}
+
+	// Answering continues the run: the agent works again with the hook output in front of it.
+	if _, err := Decide(context.Background(), opt, got.ID, decisionAnswer("fix-code", "rename the file")); err != nil {
 		t.Fatal(err)
 	}
 	if agents.builds != 2 {
-		t.Fatalf("builds after first resume = %d", agents.builds)
+		t.Fatalf("builds after fix-code = %d", agents.builds)
 	}
-	if last := agents.prompts[len(agents.prompts)-1]; !strings.Contains(last, "keep the button disabled") {
-		t.Fatalf("the build prompt did not carry the hook output:\n%s", last)
+	if last := agents.prompts[len(agents.prompts)-1]; !strings.Contains(last, "keep the button disabled") || !strings.Contains(last, "rename the file") {
+		t.Fatalf("the build prompt did not carry the hook output and the answer:\n%s", last)
 	}
-	cur = readCursor(t, opt, got.ID)
-	if cur.Blocker == nil || cur.Blocker.Count != 2 || cur.Blocker.Retryable() {
-		t.Fatalf("blocker after repeat = %+v", cur.Blocker)
-	}
-	if !strings.Contains(cur.Reason, "cannot pass") {
-		t.Fatalf("reason = %q", cur.Reason)
+	if cur := readCursor(t, opt, got.ID); cur.Decision == nil || cur.Blocker.Count != 1 {
+		t.Fatalf("a new rejection did not ask again: %+v %+v", cur.Decision, cur.Blocker)
 	}
 
-	// The decision is open now: resuming acts on nothing, and the person's answer retries
-	// the commit only, without another agent run.
-	commits := source.commits
-	if _, err := Resume(context.Background(), opt, got.ID); err != nil {
-		t.Fatal(err)
-	}
-	if agents.builds != 2 || source.commits != commits {
-		t.Fatalf("an open decision ran something: builds %d commits %d->%d", agents.builds, commits, source.commits)
-	}
+	// The person changed the rule: only the commit is tried again, and the same output twice
+	// says another build cannot pass.
 	if _, err := Decide(context.Background(), opt, got.ID, decisionAnswer("rule-changed", "")); err != nil {
 		t.Fatal(err)
 	}
-	if source.commits != commits+1 || agents.builds != 2 {
-		t.Fatalf("the commit was not retried alone: builds %d commits %d->%d", agents.builds, commits, source.commits)
+	if agents.builds != 2 || source.commits != 3 {
+		t.Fatalf("the commit was not retried alone: builds %d commits %d", agents.builds, source.commits)
 	}
-	// Still rejected, the same output comes back and asks again.
-	if cur := readCursor(t, opt, got.ID); cur.Decision == nil || cur.Blocker.Count != 3 {
-		t.Fatalf("a rejection that did not change was not asked again: %+v", cur.Blocker)
+	cur := readCursor(t, opt, got.ID)
+	if cur.Decision == nil || cur.Blocker.Count != 2 || !strings.Contains(cur.Reason, "cannot pass") {
+		t.Fatalf("a repeated rejection = %q %+v %+v", cur.Reason, cur.Decision, cur.Blocker)
 	}
 
-	// Once what the hook rejects is fixed, the person's answer lets the commit through.
+	// Once what the hook rejects is fixed, the answer lets the commit through and the run goes on.
 	source.commitErr = nil
 	if _, err := Decide(context.Background(), opt, got.ID, decisionAnswer("rule-changed", "")); err != nil {
 		t.Fatal(err)
 	}
-	if agents.builds != 2 {
-		t.Fatalf("builds = %d", agents.builds)
-	}
 	cur = readCursor(t, opt, got.ID)
-	if cur.Blocker != nil {
-		t.Fatalf("a passed commit left the blocker: %+v", cur.Blocker)
+	if agents.builds != 2 || cur.Blocker != nil || cur.Decision != nil || cur.Stage == "build" {
+		t.Fatalf("after a passing commit: builds %d stage %s blocker %+v decision %+v", agents.builds, cur.Stage, cur.Blocker, cur.Decision)
 	}
 }
 
@@ -91,8 +110,8 @@ func TestADifferentRejectionStartsTheCountOver(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	source.commitErr = errors.New("STATUS: FAILED\nsrc/Other.tsx:3 - another rule - something else")
-	if _, err := Resume(context.Background(), opt, got.ID); err != nil {
+	source.commitErr = errors.New("git commit -m x: exit status 1: STATUS: FAILED\nsrc/Other.tsx:3 - another rule - something else")
+	if _, err := Decide(context.Background(), opt, got.ID, decisionAnswer("rule-changed", "")); err != nil {
 		t.Fatal(err)
 	}
 	cur := readCursor(t, opt, got.ID)
@@ -126,16 +145,13 @@ func TestARewindClearsTheBlockerSoTheAgentRunsAgain(t *testing.T) {
 	}
 }
 
-// parked returns a run held on a commit the hook keeps rejecting, with its decision open.
+// parked returns a run held on a commit the hook rejected, with its decision open.
 func parked(t *testing.T) (Options, *fakeAgents, *fakeSource, Result) {
 	t.Helper()
 	opt, agents, source, _, _, _ := baseOpt(t)
 	source.commitErr = errors.New(hookOutput)
 	got, err := Start(context.Background(), opt)
 	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := Resume(context.Background(), opt, got.ID); err != nil {
 		t.Fatal(err)
 	}
 	return opt, agents, source, got
@@ -172,7 +188,7 @@ func TestAnsweringRetryOnlyRetriesTheCommit(t *testing.T) {
 	if _, err := Decide(context.Background(), opt, got.ID, decisionAnswer("rule-changed", "")); err != nil {
 		t.Fatal(err)
 	}
-	if agents.builds != 2 {
+	if agents.builds != 1 {
 		t.Fatalf("builds = %d", agents.builds)
 	}
 	cur := readCursor(t, opt, got.ID)
@@ -187,7 +203,7 @@ func TestAnsweringFixCodeRunsTheAgentAgainWithTheWordsGiven(t *testing.T) {
 	if _, err := Decide(context.Background(), opt, got.ID, decisionAnswer("fix-code", "keep the button disabled")); err != nil {
 		t.Fatal(err)
 	}
-	if agents.builds != 3 {
+	if agents.builds != 2 {
 		t.Fatalf("builds = %d", agents.builds)
 	}
 	last := agents.prompts[len(agents.prompts)-1]
@@ -217,7 +233,7 @@ func TestAnAnswerThatIsNotAnOptionChangesNothing(t *testing.T) {
 		t.Fatal("an unknown option was accepted")
 	}
 	after := readCursor(t, opt, got.ID)
-	if after.Decision == nil || after.Decision.ID != before.Decision.ID || agents.builds != 2 {
+	if after.Decision == nil || after.Decision.ID != before.Decision.ID || agents.builds != 1 {
 		t.Fatalf("state changed: %+v builds %d", after.Decision, agents.builds)
 	}
 	if _, err := Decide(context.Background(), opt, "no-such-run", decisionAnswer("stop", "")); err == nil {
@@ -236,9 +252,10 @@ const conflictFile = `{"class":"spec-conflict","title":"AC 400 contradicts AGENT
 
 func TestABuildThatWritesADecisionFileParksTheRunInsteadOfCommitting(t *testing.T) {
 	opt, agents, source, _, _, _ := baseOpt(t)
+	var written string
 	agents.buildHook = func(text string) {
-		path := decisionPathFrom(text)
-		if err := os.WriteFile(path, []byte(conflictFile), 0o644); err != nil {
+		written = decisionPathFrom(text)
+		if err := os.WriteFile(written, []byte(conflictFile), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -258,6 +275,47 @@ func TestABuildThatWritesADecisionFileParksTheRunInsteadOfCommitting(t *testing.
 	}
 	if _, err := os.Stat(filepath.Join(opt.Root, got.ID, "decision.json")); err == nil {
 		t.Fatal("the request file was left behind to be read twice")
+	}
+	if _, err := os.Stat(written); err == nil {
+		t.Fatal("the request file was left behind to be read twice")
+	}
+	if !strings.HasPrefix(written, opt.Workspace+string(filepath.Separator)) {
+		t.Fatalf("the prompt names %s, outside the agent's workspace %s", written, opt.Workspace)
+	}
+}
+
+func TestADecisionFileLeftInTheRunDirectoryIsStillRegistered(t *testing.T) {
+	opt, agents, source, _, _, _ := baseOpt(t)
+	agents.buildHook = func(text string) {
+		id := filepath.Base(filepath.Dir(decisionPathFrom(text)))
+		if err := os.WriteFile(filepath.Join(opt.Root, id, "decision.json"), []byte(conflictFile), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := Start(context.Background(), opt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cur := readCursor(t, opt, got.ID); cur.Decision == nil || source.commits != 0 {
+		t.Fatalf("an agent's request was ignored: %q decision %+v commits %d", got.Reason, cur.Decision, source.commits)
+	}
+}
+
+func TestADecisionFileFromAnAgentThatFailedIsStillRegistered(t *testing.T) {
+	opt, agents, source, _, _, _ := baseOpt(t)
+	agents.buildErr = errors.New("claude exited 1")
+	agents.buildHook = func(text string) {
+		if err := os.WriteFile(decisionPathFrom(text), []byte(conflictFile), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := Start(context.Background(), opt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cur := readCursor(t, opt, got.ID)
+	if got.Verdict != "hold" || cur.Decision == nil || cur.Decision.Class != "spec-conflict" || source.commits != 0 {
+		t.Fatalf("an agent's request was ignored: %s %q decision %+v", got.Verdict, got.Reason, cur.Decision)
 	}
 }
 

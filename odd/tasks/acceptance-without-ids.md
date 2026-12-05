@@ -23,7 +23,7 @@ S5. "Add one test per behavior above, plus one test proving that a repository th
 ## Tasks
 
 - [x] T1 (S3, S5) inline: `git add` excludes `odd/` (unless `commit.allow` lists it) and `Dirty` ignores it. RED: hook rejected `odd/tasks/sal-14-…`; GREEN: `go test ./internal/adapt` ok.
-- [ ] T2 (S2, S4, S5) inline: first hook rejection opens a decision with the staged files; Retry on it is commit-only; the build agent's request files are read from its own workspace `.span/runs/<id>/`, and an agent call that errors still registers its decision; build prompt says AGENTS.md wins.
+- [x] T2 (S2, S4, S5) inline: first hook rejection opens a decision with the staged files; Retry on it is commit-only; the build agent's request files are read from its own workspace `.span/runs/<id>/`, and an agent call that errors still registers its decision; build prompt says AGENTS.md wins.
 - [ ] T3 (S1, S5) inline: build agent writes `coverage.json`; Span keeps it in the run dir; the gate judges mapped tests by name in the report or the go test output, falls back to ids on declarations; prompt drops the id instruction.
 
 Route evidence: one parent, units share `engine.go` and `prompt.go`, so no parallel writers.
@@ -35,3 +35,7 @@ L1 (2026-12-04, user request verbatim, abridged headings kept): "# Span: verify 
 L2 Evidence (run `2026-12-04-2300-2669` in the Salute folder): the run is in worktree mode; its run dir is `<folder>/.span/runs/<id>` but the agent, confined to its worktree, wrote `<worktree>/.span/runs/<id>/decision.json`. Span only read the run dir, so the request was never registered. The first rejection opens no decision by design today (`commitBlocked` opens one only when `!Retryable()`).
 
 L3 Decision: the request and coverage files are read from the agent's workspace `.span/runs/<id>/` (git-excluded) as well as the run dir, and the prompt names the workspace path, because an agent may not write outside its workspace.
+
+L4 T1 done in 307ee36. The repo's own hook (GGA) asked for doc comments on `RefusedCommit` methods; added.
+
+L5 T2: every hook rejection opens `decision.FromCommit` (first one titled "rejected", repeats "keeps rejecting"), with a "files in the rejected commit" evidence entry from `adapt.RefusedCommit.StagedFiles`. Retry on a commit-rejected decision is commit-only. The prompt names `<workspace>/.span/runs/<id>/decision.json`; Span reads it and the run dir, and also after an agent call that failed. Decision: `TestARequestFileFromARunThatDiedIsNotTakenByTheNextBuild` encoded "a crashed agent's request is dropped", which S4 forbids; it now pins the real protection (a file left by a process that died before Span read it is removed before the next build) because the old assertion contradicts "never ignored". RED: 9 failures (no decision on first rejection, path outside workspace, failed agent's request dropped). GREEN: engine, prompt, blocker, decision ok.

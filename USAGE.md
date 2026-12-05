@@ -486,6 +486,8 @@ With `agent: any`, the order is cursor, claude, codex, pi. The first enabled CLI
 
 Build requires Organic Driven Development. `odd/tasks/<feature>.md` (the run's feature, from its branch; see [What span.yaml is for](#what-spanyaml-is-for)) must contain a title (`# ...`), `## Specs`, `## Tasks`, and `## Log`. If that document is missing, the span stops and does not open a change. The document is never committed (see [What a commit takes](#what-a-commit-takes)).
 
+The build prompt tells the agent to follow the repository's `AGENTS.md` and the rules its hooks enforce. When one of Span's instructions conflicts with them, the repository's rule wins, and the agent never edits `AGENTS.md` to fit Span.
+
 ## Basic use
 
 ### Build
@@ -829,11 +831,11 @@ Inspect is separate. A blocking finding archives build and prove for that iterat
 
 ### When the repository refuses the commit, and decisions
 
-Span commits the build with the repository's own hooks on. A refusal is a blocker of class `commit-rejected`, not a plain hold. The hook's output, without terminal colors, is kept on the run and goes into the next build prompt, so the agent sees what the hook said. The second refusal with the same output means another build would end the same way: Span stops spending agent runs and opens a **decision**. Span never skips a hook, and no option of a decision offers to.
+Span commits the build with the repository's own hooks on. A refusal is a blocker of class `commit-rejected`, not a plain hold. The hook's output, without terminal colors, is kept on the run and goes into the next build prompt, so the agent sees what the hook said. Every refusal holds the run with an open **decision**, so a hold always has a way out: `./span decision show <run>` prints it, with the hook's output and the files the refused commit carried, and `./span decision choose <run> <option>` answers it. *Change the work* runs the build again with your words; *I changed the rule or the hook* tries the commit again without the agent; *Stop* ends the run. The same output twice says another build would end the same way. Span never skips a hook, and no option of a decision offers to.
 
 A decision is a question with the evidence quoted, two to four options that each say what Span does next, a recommended one, and a box for your own words. Answer it on the run's page. An option does one of three things: `build` runs the build again with your words as guidance, `retry` tries the commit again without running the agent (you changed the rule or the hook in the repository), `stop` ends the run. While a decision is open, `Resume` does nothing and the page offers the decision instead; a restart from a stage clears it.
 
-The build agent can raise a decision too. When the brief asks for something a rule of the repository forbids, or it cannot go on without you, the prompt tells it to write the request to `.span/runs/<id>/decision.json` and stop, instead of choosing a side or asking in the chat. Span reads the file once, checks it, and holds with `decision needed`. A request it cannot show (fewer than two options, an action Span does not offer) holds with the reason, and the agent gets no commit made for it. Your answer is written to `answers.md` and stays in the prompt of every later build. Each option may carry `gain` and `cost`, a few words each (one line, up to 120 characters), which the page shows side by side under the option so you can weigh them; both are optional.
+The build agent can raise a decision too. When the brief asks for something a rule of the repository forbids, or it cannot go on without you, the prompt tells it to write the request to `.span/runs/<id>/decision.json` inside its own workspace and stop, instead of choosing a side or asking in the chat. That folder is in the agent's workspace because an agent may not write outside it, and a run in a worktree keeps its run directory elsewhere; no commit takes it. Span also reads a request left in the run directory, and one written by an agent that then failed. Span reads the file once, checks it, and holds with `decision needed`. A request it cannot show (fewer than two options, an action Span does not offer) holds with the reason, and the agent gets no commit made for it. Your answer is written to `answers.md` and stays in the prompt of every later build. Each option may carry `gain` and `cost`, a few words each (one line, up to 120 characters), which the page shows side by side under the option so you can weigh them; both are optional.
 
 From a shell, the page's two actions are:
 
