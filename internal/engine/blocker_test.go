@@ -335,8 +335,43 @@ func TestAnInvalidDecisionFileHoldsWithWhatIsWrong(t *testing.T) {
 	if got.Verdict != "hold" || !strings.Contains(got.Reason, "does something Span does not offer") {
 		t.Fatalf("result = %s %q", got.Verdict, got.Reason)
 	}
-	if cur := readCursor(t, opt, got.ID); cur.Decision != nil {
-		t.Fatalf("an invalid request became a decision: %+v", cur.Decision)
+	// The hold still has a way out: a decision that says what is wrong with the request.
+	d := readCursor(t, opt, got.ID).Decision
+	if d == nil || d.Class != decision.Refused || d.Validate() != nil {
+		t.Fatalf("an invalid request left a hold with no decision: %+v", d)
+	}
+	var why, asked bool
+	for _, e := range d.Evidence {
+		why = why || strings.Contains(e.Excerpt, "does something Span does not offer")
+		asked = asked || strings.Contains(e.Excerpt, "skip-hook")
+	}
+	if !why || !asked {
+		t.Fatalf("the decision lacks the error or the request: %+v", d.Evidence)
+	}
+	agents.buildHook = nil
+	if _, err := Decide(context.Background(), opt, got.ID, decisionAnswer("ask-again", "")); err != nil {
+		t.Fatal(err)
+	}
+	if agents.builds != 2 || !strings.Contains(agents.prompts[len(agents.prompts)-1], "does something Span does not offer") {
+		t.Fatalf("the agent did not run again with the reason: builds %d", agents.builds)
+	}
+}
+
+func TestARequestWhoseRecommendationExplainsItselfIsRegistered(t *testing.T) {
+	opt, agents, source, _, _, _ := baseOpt(t)
+	agents.buildHook = func(text string) {
+		raw := strings.Replace(conflictFile, `"recommendation":"follow-rule"`, `"recommendation":"follow-rule: it keeps the repo rule intact."`, 1)
+		if err := os.WriteFile(decisionPathFrom(text), []byte(raw), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := Start(context.Background(), opt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := readCursor(t, opt, got.ID).Decision
+	if d == nil || d.Class != "spec-conflict" || d.Recommendation != "follow-rule" || source.commits != 0 {
+		t.Fatalf("result %q decision %+v", got.Reason, d)
 	}
 }
 

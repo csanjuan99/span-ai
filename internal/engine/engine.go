@@ -1224,7 +1224,7 @@ func (r *runner) takeDecisionAt(stage, path string) (verdict, reason string, ask
 		if err := os.Remove(path); err != nil {
 			log.Printf("decision file %s: %v", r.cur.ID, err)
 		}
-		verdict, reason, err = r.record(stage, statement.Hold, "the agent asked for a decision Span cannot show: "+readErr.Error(), nil)
+		verdict, reason, err = r.askDecision(stage, decision.FromRefused(stage, readErr, nil, r.opt.now()), "the agent asked for a decision Span cannot show: "+readErr.Error())
 		return verdict, reason, true, err
 	}
 	if readErr != nil {
@@ -1236,7 +1236,7 @@ func (r *runner) takeDecisionAt(stage, path string) (verdict, reason string, ask
 	}
 	req, parseErr := decision.Parse(raw, stage, r.opt.now())
 	if parseErr != nil {
-		verdict, reason, err = r.record(stage, statement.Hold, "the agent asked for a decision Span cannot show: "+parseErr.Error(), nil)
+		verdict, reason, err = r.askDecision(stage, decision.FromRefused(stage, parseErr, raw, r.opt.now()), "the agent asked for a decision Span cannot show: "+parseErr.Error())
 		return verdict, reason, true, err
 	}
 	verdict, reason, err = r.askDecision(stage, req, "decision needed: "+req.Title)
