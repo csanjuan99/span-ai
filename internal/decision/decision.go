@@ -55,6 +55,8 @@ const (
 	Stale = "overlay-stale"
 	// Question is anything else the agent cannot decide alone.
 	Question = "agent-question"
+	// Refused is a request from the agent that Span could not show as it was written.
+	Refused = "request-refused"
 )
 
 // Evidence is one quoted source: a file and line, or the output of a check.
@@ -230,6 +232,7 @@ func Parse(raw []byte, stage string, now time.Time) (Request, error) {
 		o.Gain, o.Cost = clip(oneLine(o.Gain), maxTradeoff), clip(oneLine(o.Cost), maxTradeoff)
 		o.Effect = ""
 	}
+	req.Recommendation = recommended(req.Recommendation, req.Options)
 	req.Stage = stage
 	req.Time = now
 	var parts []string
@@ -242,6 +245,50 @@ func Parse(raw []byte, stage string, now time.Time) (Request, error) {
 		return Request{}, err
 	}
 	return req, nil
+}
+
+// recommended reads which option a recommendation names. Agents often add their reason after
+// the id ("keep-rule: it keeps the rule intact"), so an option id followed by a separator
+// counts. A recommendation is optional: one that names no option is dropped, because
+// refusing the whole request over it would leave a person nothing to answer.
+func recommended(text string, options []Option) string {
+	best := ""
+	for _, option := range options {
+		id := option.ID
+		if id == "" {
+			continue
+		}
+		if text == id {
+			return id
+		}
+		if rest, ok := strings.CutPrefix(text, id); ok && len(id) > len(best) && strings.IndexAny(rest[:1], ":;,.- (") == 0 {
+			best = id
+		}
+	}
+	return best
+}
+
+// FromRefused is the question a request Span cannot show puts to a person. The agent's request
+// never reaches the card as it was written, but the hold it caused still has a way out: the
+// error and the request are the evidence, and building again lets the agent write it anew.
+func FromRefused(stage string, why error, raw []byte, now time.Time) Request {
+	dedupe := statement.Signature(Refused, why.Error())
+	evidence := []Evidence{{Ref: "why Span could not show it", Excerpt: clip(why.Error(), maxExcerpt)}}
+	if len(raw) > 0 {
+		evidence = append(evidence, Evidence{Ref: "the request as the agent wrote it", Excerpt: clip(string(raw), maxExcerpt)})
+	}
+	return Request{
+		ID: "refused-" + dedupe[:12], Class: Refused, Stage: stage, Time: now, Dedupe: dedupe,
+		Title:    "The agent asked for a decision Span cannot show",
+		Happened: "The build agent stopped to ask a person, but its request breaks a rule of the request format, so Span cannot show its options. Nothing was committed.",
+		Subject:  "(the request was refused: " + clip(oneLine(why.Error()), maxLabel) + ")",
+		Evidence: evidence,
+		Options: []Option{
+			{ID: "ask-again", Label: "Build again so the agent asks properly", Consequence: "The build runs again with the reason in front of the agent, which can write its request again.", Reversible: true, Then: Build},
+			{ID: "stop", Label: "Stop this run", Consequence: "The run ends. The branch and the changes stay as they are.", Reversible: false, Then: Stop},
+		},
+		Recommendation: "ask-again",
+	}
 }
 
 // FromStale is the question a changed story puts about the decisions taken on the old one.

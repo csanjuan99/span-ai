@@ -57,7 +57,10 @@ func TestParseKeepsTheWordsAndTakesTheIdentityFromSpan(t *testing.T) {
 	if got.Class != Question || got.ID == "forged" || got.Dedupe == "forged" || got.Stage != "build" {
 		t.Fatalf("the agent chose its own identity: %+v", got)
 	}
-	again, _ := Parse([]byte(raw), "build", time.Unix(2, 0))
+	again, err := Parse([]byte(raw), "build", time.Unix(2, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
 	if again.Dedupe != got.Dedupe {
 		t.Fatal("the same problem got two dedupe keys")
 	}
@@ -180,5 +183,29 @@ func TestParseKeepsAndBoundsTheTradeoff(t *testing.T) {
 	}
 	if req.Options[1].Gain != "" || req.Options[1].Cost != "" {
 		t.Errorf("an option without a trade-off must stay without one: %+v", req.Options[1])
+	}
+}
+
+const twoOptions = `"options":[{"id":"defer-search","label":"Defer search","consequence":"c","then":"build"},{"id":"stop","label":"Stop","consequence":"c","then":"stop"}]`
+
+func TestARecommendationThatExplainsItselfKeepsTheOptionItNames(t *testing.T) {
+	raw := `{"title":"T","happened":"H",` + twoOptions + `,"recommendation":"defer-search: it keeps the repo rule intact."}`
+	req, err := Parse([]byte(raw), "build", time.Unix(0, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if req.Recommendation != "defer-search" {
+		t.Fatalf("recommendation = %q", req.Recommendation)
+	}
+}
+
+func TestARecommendationThatNamesNoOptionIsDroppedNotRefused(t *testing.T) {
+	raw := `{"title":"T","happened":"H",` + twoOptions + `,"recommendation":"whatever keeps the rule"}`
+	req, err := Parse([]byte(raw), "build", time.Unix(0, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if req.Recommendation != "" {
+		t.Fatalf("recommendation = %q", req.Recommendation)
 	}
 }

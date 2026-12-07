@@ -182,7 +182,8 @@ func TestAnOversizedRequestFileIsRefusedWithoutBecomingADecision(t *testing.T) {
 	if err == nil && got.Verdict == "advance" {
 		t.Fatal("an oversized request was ignored")
 	}
-	if cur := readCursor(t, opt, got.ID); cur.Decision != nil {
-		t.Fatalf("an oversized file became a decision: %+v", cur.Decision)
+	// It never becomes the agent's question, but the hold still has a way out.
+	if d := readCursor(t, opt, got.ID).Decision; d == nil || d.Class != decision.Refused {
+		t.Fatalf("an oversized request left no way out, or became the agent's question: %+v", d)
 	}
 }
