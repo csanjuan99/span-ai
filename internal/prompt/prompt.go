@@ -29,6 +29,8 @@ type Input struct {
 	Decisions string
 	// Rules is the repository's AGENTS.md, which frame compares the story against.
 	Rules string
+	// CoveragePath is where the build agent writes which tests cover each acceptance criterion.
+	CoveragePath string
 }
 
 // Frame asks for verifiable claims and forbids invented requirements.
@@ -56,10 +58,15 @@ func conflictLine(in Input) string {
 // Build requires Gentle AI ODD before any product code.
 func Build(in Input) string {
 	var extra strings.Builder
+	extra.WriteString("Follow this repository's AGENTS.md and the rules its hooks enforce. When an instruction from Span conflicts with one of them, the repository's rule wins: follow the rule. Never edit AGENTS.md to fit Span.\n")
 	if len(in.Acceptance) > 0 {
-		fmt.Fprintf(&extra, "Add one test per acceptance id in the project's test runner: %s.\n", strings.Join(in.Acceptance, ", "))
-		extra.WriteString("Each id must appear on a test declaration line, as AC-1 or AC1. A comment is not enough. Use func Test, test(, it(, or def test_.\n")
-		extra.WriteString("A criterion the gate reports as unverified has no declaration yet. Add the test, do not change the brief.\n")
+		fmt.Fprintf(&extra, "Cover each acceptance criterion with a test in the project's test runner: %s.\n", strings.Join(in.Acceptance, ", "))
+		extra.WriteString("Name each test by the behavior it checks. Span keeps the link from criterion to test itself, so it never needs these ids in the code, test names, comments or file names.\n")
+		if in.CoveragePath != "" {
+			fmt.Fprintf(&extra, `Report which tests cover each criterion: write it as JSON to %s, as {"AC-1":[{"file":"path/from/the/repository/root","test":"the test's name as the runner prints it"}]}. List every criterion. Replace the file when the tests change.
+`, in.CoveragePath)
+		}
+		extra.WriteString("A criterion the gate reports as unverified has no test mapped to it yet. Add the test and map it, do not change the brief.\n")
 	}
 	if in.Browser {
 		extra.WriteString("This repo is checked in a browser. Test user-visible behavior. Prefer getByRole. Use web-first expect assertions. Keep each test isolated. Record a trace on the first retry, not on every test.\n")

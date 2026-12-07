@@ -150,14 +150,26 @@ func (r Request) Choose(answer Answer) (Option, error) {
 	return Option{}, fmt.Errorf("%q is not an option of this decision", answer.Option)
 }
 
-// FromCommit is the question a repeated hook rejection puts to a person.
+// FromCommit is the question a hook rejection puts to a person. Every rejection asks: a hold
+// a person cannot answer has no way out. The evidence is what the hook said and the files
+// the commit carried.
 func FromCommit(b *blocker.Blocker, stage string, now time.Time) Request {
+	title := "The repository's hook rejected the commit"
+	happened := "The repository's hook refused the commit. The hook enforces a rule of the repository; Span never skips it."
+	if b.Count > 1 {
+		title = "The repository's hook keeps rejecting the commit"
+		happened = fmt.Sprintf("The commit was refused %d times with the same output, so another build would end the same way. The hook enforces a rule of the repository; Span never skips it.", b.Count)
+	}
+	evidence := []Evidence{{Ref: "git commit", Excerpt: b.Evidence}}
+	if len(b.Files) > 0 {
+		evidence = append(evidence, Evidence{Ref: "files in the rejected commit", Excerpt: clip(strings.Join(b.Files, "\n"), maxExcerpt)})
+	}
 	return Request{
 		ID: "commit-" + b.Fingerprint[:12], Class: CommitRejected, Stage: stage, Time: now,
 		Dedupe:   statement.Signature(CommitRejected, b.Fingerprint),
-		Title:    "The repository's hook keeps rejecting the commit",
-		Happened: fmt.Sprintf("The commit was refused %d times with the same output, so another build would end the same way. The hook enforces a rule of the repository; Span never skips it.", b.Count),
-		Evidence: []Evidence{{Ref: "git commit", Excerpt: b.Evidence}},
+		Title:    title,
+		Happened: happened,
+		Evidence: evidence,
 		Options: []Option{
 			{ID: "fix-code", Label: "Change the work to satisfy the hook", Consequence: "The build runs again with your words as guidance and the hook output in front of it.", Reversible: true, Then: Build},
 			{ID: "rule-changed", Label: "I changed the rule or the hook in the repository", Consequence: "Span tries the commit again without running the agent.", Reversible: true, Then: Retry},

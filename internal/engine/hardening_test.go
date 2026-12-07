@@ -150,14 +150,15 @@ func TestAnApprovalLeftBehindDoesNotReleaseANewPlan(t *testing.T) {
 
 func TestARequestFileFromARunThatDiedIsNotTakenByTheNextBuild(t *testing.T) {
 	opt, agents, source, _, _, _ := baseOpt(t)
-	agents.buildHook = func(text string) {
-		if err := os.WriteFile(decisionPathFrom(text), []byte(conflictFile), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
+	var stale string
+	agents.buildHook = func(text string) { stale = decisionPathFrom(text) }
 	agents.buildErr = errors.New("the agent crashed")
 	got, err := Start(context.Background(), opt)
 	if err != nil {
+		t.Fatal(err)
+	}
+	// The process died after the agent wrote its request, before Span could read it.
+	if err := os.WriteFile(stale, []byte(conflictFile), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	agents.buildHook, agents.buildErr = nil, nil

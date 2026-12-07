@@ -144,23 +144,55 @@ func (g Git) Dirty(ctx context.Context) (bool, error) {
 	// Span's own state lives at .span inside the workspace. Counting it here would
 	// make every run permanently dirty, which turns off evidence reuse and leaves a
 	// check that already passed looking like a fresh change.
-	out, err := g.output(ctx, "status", "--porcelain", "--", ".", ":(exclude).span")
+	args := []string{"status", "--porcelain", "--", ".", ":(exclude).span"}
+	for _, path := range g.workLogs() {
+		args = append(args, ":(exclude)"+path)
+	}
+	out, err := g.output(ctx, args...)
 	if err != nil {
 		return false, err
 	}
 	return strings.TrimSpace(out) != "", nil
 }
 
-// Commit stages what the run may change (never .span or span.yaml), commits it with message
-// and returns the commit the checkout is on. When only build output was left behind it makes
-// no commit and returns the current one.
+// workLogs are the folders where agents keep their notes on the work, such as the ODD
+// feature documents. They describe how the change was made, not the product, and a
+// repository may forbid what they hold (a story id in a file name), so they stay on disk
+// and out of history unless a person lists them under commit.allow.
+var workLogs = []string{"odd"}
+
+// workLogs returns the work-log folders this repository does not take into commits.
+func (g Git) workLogs() []string {
+	var out []string
+	for _, path := range workLogs {
+		if !allowed(path+"/", g.Allow) {
+			out = append(out, path)
+		}
+	}
+	return out
+}
+
+// isWorkLog reports whether a repository path is under a work-log folder this repository does
+// not take into commits.
+func (g Git) isWorkLog(path string) bool {
+	for _, dir := range g.workLogs() {
+		if strings.HasPrefix(path, dir+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+// Commit stages what the run may change (never .span, span.yaml or an agent's work log),
+// commits it with message and returns the commit the checkout is on. When only build output
+// was left behind it makes no commit and returns the current one.
 func (g Git) Commit(ctx context.Context, message string) (string, error) {
 	// span.yaml is the person's policy, not the story's work: committing it puts it on one
 	// branch only, and the next checkout of another branch loses it.
 	// An exclude of a path the repository already ignores makes git add exit 1, so only
 	// paths that are not ignored are named. An ignored one is not staged either way.
 	args := []string{"add", "-A", "--", "."}
-	for _, path := range []string{".span", "span.yaml"} {
+	for _, path := range append([]string{".span", "span.yaml"}, g.workLogs()...) {
 		if !g.ignored(ctx, path) {
 			args = append(args, ":(exclude)"+path)
 		}
@@ -168,19 +200,35 @@ func (g Git) Commit(ctx context.Context, message string) (string, error) {
 	if _, err := g.output(ctx, args...); err != nil {
 		return "", err
 	}
-	more, err := g.guardStaged(ctx)
+	staged, err := g.guardStaged(ctx)
 	if err != nil {
 		return "", err
 	}
-	if !more {
+	if len(staged) == 0 {
 		// Only build output was left behind, and it stays out of history.
 		return g.Head(ctx)
 	}
 	if _, err := g.output(ctx, "commit", "-m", message); err != nil {
-		return "", err
+		return "", &RefusedCommit{Err: err, Files: staged}
 	}
 	return g.Head(ctx)
 }
+
+// RefusedCommit is a `git commit` that failed, with the files it was given. When the
+// repository's hook refused them, those are the files a person has to look at.
+type RefusedCommit struct {
+	Err   error
+	Files []string
+}
+
+// Error is what git said when it refused the commit.
+func (e *RefusedCommit) Error() string { return e.Err.Error() }
+
+// Unwrap returns the git failure itself.
+func (e *RefusedCommit) Unwrap() error { return e.Err }
+
+// StagedFiles names the files the refused commit carried.
+func (e *RefusedCommit) StagedFiles() []string { return e.Files }
 
 // ignored reports whether a .gitignore rule covers path. A failed check reads as not
 // ignored, which keeps the exclude and so the previous behaviour.

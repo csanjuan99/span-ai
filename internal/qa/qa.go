@@ -3,6 +3,7 @@ package qa
 
 import (
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"sort"
@@ -29,6 +30,9 @@ type Line struct {
 type Check struct {
 	ID     string `json:"id"`
 	Result string `json:"result"`
+	// Detail says why a criterion did not pass: which mapped test failed, does not exist or
+	// did not run, or that no test covers it.
+	Detail string `json:"detail,omitempty"`
 }
 
 // Gate is the acceptance result stored on the run. Verdict describes the
@@ -104,60 +108,83 @@ func HasAcceptance(brief string) bool {
 	return len(Lines(brief)) > 0
 }
 
-// Judge scores each id against the evidence that actually exists. A per-test
-// report names which criteria ran and failed. Without one, a zero exit passes the
-// declared criteria and a non-zero exit makes them unverified, never fail: the
-// process failing is not evidence that a named criterion failed.
+// Judge scores each id against the test declarations that name it. See JudgeTrace.
 func Judge(lines []Line, exit int, covered map[string]bool, outcomes Outcomes) Gate {
+	return JudgeTrace(lines, exit, Trace{Declared: covered}, outcomes)
+}
+
+// JudgeTrace scores each criterion against the evidence that actually exists. A criterion the
+// build agent mapped to tests is judged by those tests: each must exist and pass in the run's
+// output. One without a map is judged by the declarations that name its id, the way a
+// repository that puts ids in test names is checked. Neither leaves it unverified, and the
+// reason names it.
+//
+// A per-test report names which criteria ran and failed. Without one, a zero exit passes the
+// declared criteria and a non-zero exit makes them unverified, never fail: the process failing
+// is not evidence that a named criterion failed.
+func JudgeTrace(lines []Line, exit int, trace Trace, outcomes Outcomes) Gate {
 	gate := Gate{ExitCode: exit, Checks: make([]Check, 0, len(lines)), Evidence: "exit-only"}
-	if outcomes.Known() {
+	attributable := outcomes.Known() || (len(trace.Mapped) > 0 && trace.Ran.Known())
+	switch {
+	case outcomes.Known():
 		gate.Evidence = outcomes.Source
+	case attributable:
+		gate.Evidence = trace.Ran.Source
 	}
-	pass, fail, unverified, uncovered := 0, 0, 0, 0
+	var failed, uncovered, unverified []string
+	pass := 0
 	for _, line := range lines {
-		result := Unverified
-		switch {
-		case !covered[line.ID]:
-			result = Unverified
-			uncovered++
+		result, detail := Unverified, ""
+		switch refs := trace.Mapped[line.ID]; {
+		case len(refs) > 0:
+			result, detail = trace.mapped(refs, exit, outcomes)
+		case !trace.Declared[line.ID]:
+			detail = "no test is mapped to this criterion"
 		case outcomes.Known():
-			failed, ok := outcomes.forID(line.ID)
+			bad, ok := outcomes.forID(line.ID)
 			switch {
 			case !ok:
-				result = Unverified
-			case failed:
-				result = Fail
+				detail = "the report ran no test that names it"
+			case bad:
+				result, detail = Fail, "a test that names it failed"
 			default:
 				result = Pass
 			}
 		case exit == 0:
 			result = Pass
 		default:
-			result = Unverified
+			detail = fmt.Sprintf("exit %d with no per-test output", exit)
 		}
-		switch result {
-		case Pass:
+		named := line.ID
+		if detail != "" {
+			named += " (" + detail + ")"
+		}
+		switch {
+		case result == Pass:
 			pass++
-		case Fail:
-			fail++
+		case result == Fail:
+			failed = append(failed, named)
+		case len(trace.Mapped[line.ID]) == 0 && !trace.Declared[line.ID]:
+			uncovered = append(uncovered, line.ID)
 		default:
-			unverified++
+			unverified = append(unverified, named)
 		}
-		gate.Checks = append(gate.Checks, Check{ID: line.ID, Result: result})
+		gate.Checks = append(gate.Checks, Check{ID: line.ID, Result: result, Detail: detail})
 	}
+	n := len(lines)
 	switch {
-	case fail > 0:
+	case len(failed) > 0:
 		gate.Verdict = Fail
-		gate.Reason = fmt.Sprintf("%d of %d criteria failed", fail, len(lines))
-	case !outcomes.Known() && exit != 0:
+		gate.Reason = fmt.Sprintf("%d of %d criteria failed: %s", len(failed), n, strings.Join(failed, "; "))
+	case !attributable && exit != 0:
 		gate.Verdict = Unverified
-		gate.Reason = fmt.Sprintf("exit %d with no per-test report; none of %d criteria is attributable", exit, len(lines))
-	case uncovered > 0:
+		gate.Reason = fmt.Sprintf("exit %d with no per-test report; none of %d criteria is attributable", exit, n)
+	case len(uncovered) > 0:
 		gate.Verdict = Unverified
-		gate.Reason = fmt.Sprintf("%d of %d criteria have no test declaration", uncovered, len(lines))
-	case unverified > 0:
+		gate.Reason = fmt.Sprintf("%d of %d criteria have no mapped test or test declaration: %s", len(uncovered), n, strings.Join(uncovered, ", "))
+	case len(unverified) > 0:
 		gate.Verdict = Unverified
-		gate.Reason = fmt.Sprintf("%d of %d criteria were declared but the report did not run them", unverified, len(lines))
+		gate.Reason = fmt.Sprintf("%d of %d criteria were not verified by a test that ran: %s", len(unverified), n, strings.Join(unverified, "; "))
 	default:
 		gate.Verdict = Pass
 		gate.Reason = fmt.Sprintf("all %d criteria passed", pass)
@@ -197,7 +224,12 @@ func Locate(root string, lines []Line) (map[string]Place, error) {
 		return found, nil
 	}
 	err := filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
-		if err != nil || entry == nil {
+		if err != nil {
+			// One unreadable folder must not hide the declarations in the rest of the tree.
+			log.Printf("acceptance scan %s: %v", path, err)
+			return nil
+		}
+		if entry == nil {
 			return nil
 		}
 		name := entry.Name()
@@ -212,6 +244,7 @@ func Locate(root string, lines []Line) (map[string]Place, error) {
 		}
 		raw, err := os.ReadFile(path)
 		if err != nil {
+			log.Printf("acceptance scan %s: %v", path, err)
 			return nil
 		}
 		rel, relErr := filepath.Rel(root, path)

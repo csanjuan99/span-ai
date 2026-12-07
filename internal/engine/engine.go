@@ -1038,17 +1038,33 @@ func (r *runner) doBuild(ctx context.Context) (string, string, error) {
 	r.cur.CommitOnly = false
 	if !commitOnly {
 		// A request file left by an earlier run that died is not this run's question.
-		if err := os.Remove(r.decisionPath()); err != nil && !errors.Is(err, os.ErrNotExist) {
+		for _, path := range r.decisionPaths() {
+			if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return "", "", err
+			}
+		}
+		if err := os.MkdirAll(r.agentDir(), 0o755); err != nil {
 			return "", "", err
 		}
 		in := r.promptInput(build, r.failurePacket())
 		call, cancel := r.agentCall(ctx, build)
 		defer cancel()
 		if err := r.opt.Agents.Build(call, target, r.opt.Workspace, prompt.Build(in)); err != nil {
+			// An agent that asked a person and then failed still asked: its question is the
+			// way forward, not the failure.
+			if verdict, reason, asked, takeErr := r.takeDecisionFile(build); asked || takeErr != nil {
+				return verdict, reason, takeErr
+			}
 			return r.agentBlocked(call, build, err)
 		}
 		if verdict, reason, asked, err := r.takeDecisionFile(build); asked || err != nil {
 			return verdict, reason, err
+		}
+		if tooLarge, err := r.keepCoverage(); err != nil || tooLarge {
+			if err != nil {
+				return "", "", err
+			}
+			return r.record(build, statement.Hold, "the agent wrote a test map larger than Span reads", nil)
 		}
 	}
 	path := featurePath(r.opt.Workspace, r.cur.Feature)
@@ -1162,22 +1178,50 @@ func (r *runner) logAnswer(req *decision.Request, option decision.Option, body s
 	return err
 }
 
+// agentDir is where the build agent leaves files for Span: inside its own workspace, under
+// .span, which no commit takes. An agent may not write outside its workspace, and a run in
+// a worktree keeps its run directory outside of it.
+func (r *runner) agentDir() string {
+	return filepath.Join(r.opt.Workspace, ".span", "runs", r.cur.ID)
+}
+
 // decisionPath is where the build agent leaves a request for a person.
 func (r *runner) decisionPath() string {
-	return filepath.Join(r.spanDir(), "decision.json")
+	return filepath.Join(r.agentDir(), "decision.json")
+}
+
+// decisionPaths are every place a request may be: the one the prompt names, and the run
+// directory an earlier prompt named. The same path is listed once.
+func (r *runner) decisionPaths() []string {
+	paths := []string{r.decisionPath()}
+	if legacy := filepath.Join(r.spanDir(), "decision.json"); !sameFile(legacy, paths[0]) {
+		paths = append(paths, legacy)
+	}
+	return paths
 }
 
 // takeDecisionFile reads the request the agent left, if any, and parks the run on it. The
 // file is removed either way, so a request is read once. asked is true when the stage
 // ended here: with an open question, or with a request Span could not accept.
 func (r *runner) takeDecisionFile(stage string) (verdict, reason string, asked bool, err error) {
-	raw, readErr := readCapped(r.decisionPath(), decision.MaxFile)
+	for _, path := range r.decisionPaths() {
+		verdict, reason, asked, err = r.takeDecisionAt(stage, path)
+		if asked || err != nil {
+			return verdict, reason, asked, err
+		}
+	}
+	return "", "", false, nil
+}
+
+// takeDecisionAt reads one request file. See takeDecisionFile.
+func (r *runner) takeDecisionAt(stage, path string) (verdict, reason string, asked bool, err error) {
+	raw, readErr := readCapped(path, decision.MaxFile)
 	if errors.Is(readErr, os.ErrNotExist) {
 		return "", "", false, nil
 	}
 	if errors.Is(readErr, errTooLarge) {
 		// Said like any request Span cannot show, instead of failing the whole run.
-		if err := os.Remove(r.decisionPath()); err != nil {
+		if err := os.Remove(path); err != nil {
 			log.Printf("decision file %s: %v", r.cur.ID, err)
 		}
 		verdict, reason, err = r.record(stage, statement.Hold, "the agent asked for a decision Span cannot show: "+readErr.Error(), nil)
@@ -1187,7 +1231,7 @@ func (r *runner) takeDecisionFile(stage string) (verdict, reason string, asked b
 		return "", "", true, readErr
 	}
 	// A request that cannot be removed would be read again and asked twice.
-	if rmErr := os.Remove(r.decisionPath()); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+	if rmErr := os.Remove(path); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
 		return "", "", true, rmErr
 	}
 	req, parseErr := decision.Parse(raw, stage, r.opt.now())
@@ -1213,12 +1257,10 @@ func (r *runner) commitBlocked(err error) (string, string, error) {
 	r.journal("blocker", map[string]string{
 		"class": b.Class, "fingerprint": b.Fingerprint, "count": strconv.Itoa(b.Count),
 	})
-	reason := b.Summary()
-	if !b.Retryable() {
-		req := decision.FromCommit(b, build, r.opt.now())
-		r.cur.Decision = &req
-		reason += ". Decision needed: answer it on the desk to go on"
-	}
+	// Every rejection asks a person: resuming alone would meet the same hook again.
+	req := decision.FromCommit(b, build, r.opt.now())
+	r.cur.Decision = &req
+	reason := b.Summary() + ". Decision needed: read it with ./span decision show " + r.cur.ID + " and answer with ./span decision choose, or on the desk"
 	return r.record(build, statement.Hold, reason, func(s *statement.Statement) {
 		s.Fingerprint = b.Fingerprint
 		s.Commands = []statement.Command{{
@@ -1426,16 +1468,21 @@ func (r *runner) doQA(ctx context.Context) (string, string, error) {
 		return "", "", err
 	}
 	command := r.opt.Policy.QACommand(r.browserQA())
-	covered, coverErr := qa.Covered(r.opt.Workspace, lines)
-	if coverErr != nil {
-		return "", "", coverErr
+	trace, traceErr := r.trace(lines)
+	var bad *badMap
+	if errors.As(traceErr, &bad) {
+		reason := bad.Error() + "; rewrite " + qa.CoverageFile
+		if err := r.writeGate(unverifiedGate(command, lines, reason)); err != nil {
+			return "", "", err
+		}
+		r.last = failure{Fingerprint: statement.Signature(command, reason)}
+		return r.record(qaSt, "iterate", "acceptance gate "+qa.Unverified+": "+reason, nil)
+	}
+	if traceErr != nil {
+		return "", "", traceErr
 	}
 	if command == "" || prove.Prose(command) {
-		gate := qa.Gate{Command: command, Verdict: qa.Unverified, Checks: make([]qa.Check, 0, len(lines))}
-		for _, line := range lines {
-			gate.Checks = append(gate.Checks, qa.Check{ID: line.ID, Result: qa.Unverified})
-		}
-		if err := r.writeGate(gate); err != nil {
+		if err := r.writeGate(unverifiedGate(command, lines, "")); err != nil {
 			return "", "", err
 		}
 		reason := "qa command is missing"
@@ -1451,8 +1498,10 @@ func (r *runner) doQA(ctx context.Context) (string, string, error) {
 		// An unreadable prove statement cannot be reused; qa runs its own command.
 		log.Printf("prove statement %s: %v", r.cur.ID, readErr)
 	}
-	if hadProve && r.reusableQA(prev, command, ctx) {
-		gate := qa.Judge(lines, 0, covered, qa.Outcomes{})
+	// A mapped criterion is judged on its tests' own results, which only a run of the command
+	// prints, so prove's pass is not reused for it.
+	if hadProve && len(trace.Mapped) == 0 && r.reusableQA(prev, command, ctx) {
+		gate := qa.JudgeTrace(lines, 0, trace, qa.Outcomes{})
 		gate.Command = command
 		gate.Evidence = "prove"
 		// Only a pass is explained by the reuse. When the gate does not pass, its own reason is
@@ -1491,12 +1540,15 @@ func (r *runner) doQA(ctx context.Context) (string, string, error) {
 		return "", "", findErr
 	}
 	greenBefore := hadProve && prev.GitSHA != "" && prev.GitSHA == r.cur.GitSHA && provePassed(prev, command)
+	if !outcomes.Known() {
+		trace.Ran = qa.GoOutcomes(out.Text)
+	}
 	if out.ExitCode != 0 && !greenBefore {
-		if verdict, reason, ok, err := r.excusedQA(lines, covered, outcomes, reportPath, item, out); ok || err != nil {
+		if verdict, reason, ok, err := r.excusedQA(lines, trace, outcomes, reportPath, item, out); ok || err != nil {
 			return verdict, reason, err
 		}
 	}
-	gate := qa.Judge(lines, out.ExitCode, covered, outcomes)
+	gate := qa.JudgeTrace(lines, out.ExitCode, trace, outcomes)
 	gate.Command = command
 	gate.Report = reportPath
 	if err := r.writeGate(gate); err != nil {
@@ -1517,6 +1569,15 @@ func (r *runner) doQA(ctx context.Context) (string, string, error) {
 		return r.record(qaSt, statement.Advance, "acceptance gate passed", fill)
 	}
 	return r.record(qaSt, "iterate", "acceptance gate "+gate.Verdict+": "+gate.Reason, fill)
+}
+
+// unverifiedGate is a gate that could not judge any criterion. reason says why, when known.
+func unverifiedGate(command string, lines []qa.Line, reason string) qa.Gate {
+	gate := qa.Gate{Command: command, Verdict: qa.Unverified, Reason: reason, Checks: make([]qa.Check, 0, len(lines))}
+	for _, line := range lines {
+		gate.Checks = append(gate.Checks, qa.Check{ID: line.ID, Result: qa.Unverified})
+	}
+	return gate
 }
 
 // reusableQA reports whether this exact command already passed on this commit in a
@@ -2186,7 +2247,8 @@ func (r *runner) promptInput(stage, failure string) prompt.Input {
 		Decisions: overlay.Render(entries, r.cur.BriefEpoch),
 		Rules:     r.rulesFor(stage),
 		Stage:     stage, FeaturePath: featurePath(r.opt.Workspace, r.cur.Feature), DecisionPath: r.decisionFor(stage),
-		Brief: r.opt.Brief, Instructions: text, Answers: readAnswers(r.spanDir()),
+		CoveragePath: r.coverageFor(stage, ids),
+		Brief:        r.opt.Brief, Instructions: text, Answers: readAnswers(r.spanDir()),
 		Handoffs: handoff.Paths(r.cur.ID, names),
 		Failure:  failure, Manifest: manifest,
 		Standards: harness.Catalog(root), Acceptance: ids, Browser: browser,
@@ -2403,6 +2465,9 @@ func (r *runner) publish(event Event) {
 
 func (r *runner) receiptExists(env, sha string) bool {
 	_, err := os.Stat(r.receiptPath(env, sha))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		log.Printf("receipt %s %s: %v", r.cur.ID, env, err)
+	}
 	return err == nil
 }
 
@@ -2614,6 +2679,84 @@ func (r *runner) rulesFor(stage string) string {
 	return r.rulesText()
 }
 
+// coverageFor is where the build agent reports which tests cover each criterion. A brief
+// without criteria has nothing to map.
+func (r *runner) coverageFor(stage string, ids []string) string {
+	if stage != build || len(ids) == 0 {
+		return ""
+	}
+	return filepath.Join(r.agentDir(), qa.CoverageFile)
+}
+
+// keepCoverage moves the test map the build agent wrote into the run directory, where the gate
+// reads it. A build that wrote none keeps the map of the build before it. The bytes are kept
+// as written: the gate says what is wrong with a map it cannot read. tooLarge is set when the
+// map is larger than Span reads, which nothing but a person can sort out.
+func (r *runner) keepCoverage() (tooLarge bool, err error) {
+	from, to := filepath.Join(r.agentDir(), qa.CoverageFile), filepath.Join(r.spanDir(), qa.CoverageFile)
+	if sameFile(from, to) {
+		return false, nil
+	}
+	raw, err := readCapped(from, qa.MaxCoverage)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return false, nil
+	case errors.Is(err, errTooLarge):
+		return true, os.Remove(from)
+	case err != nil:
+		return false, err
+	}
+	if err := fsutil.WriteAtomic(to, raw); err != nil {
+		return false, err
+	}
+	return false, os.Remove(from)
+}
+
+// sameFile reports whether two paths name one file, whether they are written relative or
+// absolute. A run in place keeps its run directory inside the agent's workspace, and moving a
+// file onto itself would delete it.
+func sameFile(a, b string) bool {
+	absA, errA := filepath.Abs(a)
+	absB, errB := filepath.Abs(b)
+	if errA == nil && errB == nil && absA == absB {
+		return true
+	}
+	infoA, errA := os.Stat(a)
+	infoB, errB := os.Stat(b)
+	return errA == nil && errB == nil && os.SameFile(infoA, infoB)
+}
+
+// trace is what ties the criteria to tests: the map the build agent reported, which of its
+// tests their files hold, and the declarations that name an id.
+func (r *runner) trace(lines []qa.Line) (qa.Trace, error) {
+	declared, err := qa.Covered(r.opt.Workspace, lines)
+	if err != nil {
+		return qa.Trace{}, err
+	}
+	trace := qa.Trace{Declared: declared}
+	raw, err := readCapped(filepath.Join(r.spanDir(), qa.CoverageFile), qa.MaxCoverage)
+	if errors.Is(err, os.ErrNotExist) {
+		return trace, nil
+	}
+	if err != nil {
+		return trace, err
+	}
+	trace.Mapped, err = qa.ParseCoverage(raw)
+	if err != nil {
+		// What is wrong with the map is the build agent's to fix, so it reaches the gate's
+		// reason instead of stopping the run.
+		return trace, &badMap{err}
+	}
+	trace.Absent, err = qa.Absent(r.opt.Workspace, trace.Mapped)
+	return trace, err
+}
+
+// badMap is a test map the gate cannot read.
+type badMap struct{ err error }
+
+// Error says what is wrong with the map.
+func (e *badMap) Error() string { return e.err.Error() }
+
 // decisionFor is the request file the stage may write: only build has one.
 func (r *runner) decisionFor(stage string) string {
 	if stage != build {
@@ -2676,7 +2819,7 @@ func Decide(ctx context.Context, opt Options, id string, answer decision.Answer)
 		// A question the build agent raised about the commit is answered by trying the
 		// commit again, as its prompt says, not by paying for another agent run.
 		r.cur.CommitOnly = option.Then == decision.Retry && req.Stage == build &&
-			(req.Class == decision.Question || req.Class == decision.Conflict)
+			(req.Class == decision.Question || req.Class == decision.Conflict || req.Class == decision.CommitRejected)
 	}
 	if err := r.save(); err != nil {
 		return Result{}, err
